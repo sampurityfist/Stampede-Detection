@@ -1,0 +1,140 @@
+{
+  "dataset": "CUHK_Mall",
+  "train_frames": 700,
+  "val_frames": 100,
+  "test_frames": 1200,
+  "best_val_MAE": 3.0428,
+  "test_metrics": {
+    "MAE": 3.6205,
+    "MSE": 19.1638,
+    "RMSE": 4.3777
+  },
+  "history": [
+    {
+      "epoch": 1,
+      "train_loss": 37.862207,
+      "MAE": 13.6984,
+      "MSE": 224.0491,
+      "RMSE": 14.9683
+    },
+    {
+      "epoch": 2,
+      "train_loss": 22.734617,
+      "MAE": 8.2087,
+      "MSE": 90.6393,
+      "RMSE": 9.5205
+    },
+    {
+      "epoch": 3,
+      "train_loss": 17.393323,
+      "MAE": 5.5532,
+      "MSE": 42.9523,
+      "RMSE": 6.5538
+    },
+    {
+      "epoch": 4,
+      "train_loss": 15.503185,
+      "MAE": 3.0428,
+      "MSE": 12.7826,
+      "RMSE": 3.5753
+    },
+    {
+      "epoch": 5,
+      "train_loss": 14.47804,
+      "MAE": 8.2676,
+      "MSE": 84.8021,
+      "RMSE": 9.2088
+    },
+    {
+      "epoch": 6,
+      "train_loss": 12.875286,
+      "MAE": 7.4964,
+      "MSE": 68.4355,
+      "RMSE": 8.2726
+    },
+    {
+      "epoch": 7,
+      "train_loss": 11.295299,
+      "MAE": 12.1644,
+      "MSE": 157.3155,
+      "RMSE": 12.5425
+    },
+    {
+      "epoch": 8,
+      "train_loss": 12.270222,
+      "MAE": 8.1735,
+      "MSE": 77.4316,
+      "RMSE": 8.7995
+    },
+    {
+      "epoch": 9,
+      "train_loss": 10.60133,
+      "MAE": 7.9849,
+      "MSE": 71.9637,
+      "RMSE": 8.4831
+    },
+    {
+      "epoch": 10,
+      "train_loss": 9.771453,
+      "MAE": 5.589,
+      "MSE": 37.8478,
+      "RMSE": 6.1521
+    },
+    {
+      "epoch": 11,
+      "train_loss": 9.467524,
+      "MAE": 5.2439,
+      "MSE": 32.8973,
+      "RMSE": 5.7356
+    },
+    {
+      "epoch": 12,
+      "train_loss": 8.967302,
+      "MAE": 4.9165,
+      "MSE": 29.5275,
+      "RMSE": 5.4339
+    },
+    {
+      "epoch": 13,
+      "train_loss": 8.618423,
+      "MAE": 3.4297,
+      "MSE": 15.4711,
+      "RMSE": 3.9333
+    },
+    {
+      "epoch": 14,
+      "train_loss": 8.523507,
+      "MAE": 4.7177,
+      "MSE": 26.5057,
+      "RMSE": 5.1484
+    },
+    {
+      "epoch": 15,
+      "train_loss": 8.305986,
+      "MAE": 4.747,
+      "MSE": 26.7725,
+      "RMSE": 5.1742
+    },
+    {
+      "epoch": 16,
+      "train_loss": 8.244959,
+      "MAE": 4.0872,
+      "MSE": 20.6148,
+      "RMSE": 4.5404
+    },
+    {
+      "epoch": 17,
+      "train_loss": 8.020131,
+      "MAE": 4.4386,
+      "MSE": 23.8496,
+      "RMSE": 4.8836
+    },
+    {
+      "epoch": 18,
+      "train_loss": 7.933158,
+      "MAE": 4.2028,
+      "MSE": 21.6875,
+      "RMSE": 4.657
+    }
+  ]
+}

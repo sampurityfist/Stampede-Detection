@@ -1,0 +1,18 @@
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+*.egg-info/
+.venv/
+venv/
+.idea/
+.vscode/
+
+# Ignore raw and processed datasets (hosted on Google Drive; only data/README.md is tracked)
+data/raw/
+data/processed/
+data.zip
+
+# Ignore large video renders
+results/figures/*.avi
+

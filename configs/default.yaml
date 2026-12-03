@@ -1,0 +1,47 @@
+experiment_name: main_hybrid_per_region
+model_type: hybrid
+feature_mode: per_region_spatiotemporal
+region_mode: grid
+
+data:
+  clip_len: 16
+  stride: 2
+  eval_clip_step: 8
+  train_clip_step: 8
+  img_size: 112
+  flow_mode: mag_sincos
+  crop_top_banner_px: 42
+
+model:
+  in_channels: 4
+  grid_size: 7
+  token_dim: 128
+  vit_depth: 4
+  vit_heads: 4
+  temporal_mode: lstm
+  fusion_mode: concat
+  num_classes: 2
+  dropout: 0.15
+  drop_path_rate: 0.1
+  use_cnn_stem: true
+  use_vit: true
+  use_temporal: true
+  use_feature_branch: true
+
+training:
+  optimizer: adamw
+  lr: 0.001
+  weight_decay: 0.01
+  warmup_epochs: 2
+  epochs: 15
+  batch_size: 16
+  label_smoothing: 0.05
+  grad_clip: 1.0
+  early_stopping_patience: 6
+  region_loss_weight: 0.3
+  seeds: [42, 123, 2024]
+  augmentation:
+    horizontal_flip: true
+    brightness_contrast: true
+    temporal_jitter: true
+

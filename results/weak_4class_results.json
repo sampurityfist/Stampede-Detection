@@ -1,0 +1,40 @@
+{
+  "label_type": "WEAK_SELF_DERIVED_4CLASS (0=normal, 1=moderate, 2=dense, 3=risky)",
+  "circularity_warning": "WARNING: These 4-class labels are self-derived from training-split density and motion speed percentiles (features that the model also observes). High accuracy/F1 reflects feature-threshold consistency (circular supervision) and is never mixed into primary binary ground-truth results.",
+  "thresholds_fit_on_train": {
+    "speed_p50": 0.08243970945477486,
+    "speed_p80": 0.18869305551052096,
+    "density_p50": 0.0037321571726351976,
+    "density_p75": 0.005053078988566995
+  },
+  "test_metrics": {
+    "accuracy": 0.6071,
+    "macro_f1": 0.3966,
+    "confusion_matrix": [
+      [
+        13,
+        40,
+        0,
+        0
+      ],
+      [
+        16,
+        85,
+        3,
+        0
+      ],
+      [
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        2,
+        5,
+        4
+      ]
+    ]
+  }
+}
