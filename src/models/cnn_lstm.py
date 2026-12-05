@@ -58,16 +58,20 @@ class ScratchCNNLSTM(nn.Module):
         visual_inputs: torch.Tensor,
         region_features: torch.Tensor,
     ) -> dict[str, torch.Tensor]:
-        b, t, c, h, w = visual_inputs.shape
-        cnn_out = self.cnn(visual_inputs.reshape(b * t, c, h, w)).reshape(b, t, -1)
-        # Global average across regions
-        global_feat = region_features.mean(dim=(2, 3))
-        f_out = self.feat_proj(global_feat)
-        seq = torch.cat([cnn_out, f_out], dim=-1)
-        lstm_out, _ = self.lstm(seq)
-        final_h = lstm_out[:, -1, :]
-        clip_logits = self.clip_head(final_h)
-        region_logits = self.region_head(final_h).reshape(b, self.grid_size, self.grid_size)
+        batch_size, num_frames, channels, height, width = visual_inputs.shape
+        flat_frames = visual_inputs.reshape(batch_size * num_frames, channels, height, width)
+        visual_embeddings = self.cnn(flat_frames).reshape(batch_size, num_frames, -1)
+
+        # Average across GxG spatial cells so the reference baseline sees only scene-level dynamics.
+        global_features = region_features.mean(dim=(2, 3))
+        feature_embeddings = self.feat_proj(global_features)
+
+        fused_sequence = torch.cat([visual_embeddings, feature_embeddings], dim=-1)
+        lstm_outputs, _ = self.lstm(fused_sequence)
+        final_hidden = lstm_outputs[:, -1, :]
+
+        clip_logits = self.clip_head(final_hidden)
+        region_logits = self.region_head(final_hidden).reshape(batch_size, self.grid_size, self.grid_size)
         return {
             "clip_logits": clip_logits,
             "region_logits": region_logits,

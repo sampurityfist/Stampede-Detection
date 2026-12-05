@@ -6,16 +6,16 @@ A from-scratch hybrid spatio-temporal deep learning repository for early and loc
 
 ## 1. Project Overview
 
-1. **From-Scratch Training:** Every neural module (`ScratchDensityRegressor`, `RegionCNNStem`, `FactorizedSpaceTimeViT`, `TemporalAggregator`, `HybridStampedeModel`, `ScratchCNNLSTM`) is randomly initialized and trained from scratch without external pretrained checkpoints ([tests/test_no_pretrained.py](file:///d:/Stampede%20Detection/StampedeDetection/tests/test_no_pretrained.py)).
+1. **From-Scratch Training:** Every neural module (`ScratchDensityRegressor`, `RegionCNNStem`, `FactorizedSpaceTimeViT`, `TemporalAggregator`, `HybridStampedeModel`, `ScratchCNNLSTM`) is randomly initialized and trained from scratch without external pretrained checkpoints ([tests/test_no_pretrained.py](tests/test_no_pretrained.py)).
 2. **Per-Region Spatio-Temporal Dynamics vs. Global Baseline:** Partitioning each frame into a $G \times G$ grid ($G=7$) and extracting $12$ physical crowd dynamics parameters ($s, \bar{\theta}, a_t, \rho, \text{div}, H, \Delta a, \Delta\rho, \Delta H, \Delta P, R_{\text{app}}, V_{\text{rel}}$) enables earlier and localized warning compared to whole-scene global averages under identical hyperparameters, seeds, and splits.
-3. **Literature Foundation:** Architectural design choices (convolutional token stems, divided space-time attention, stochastic depth, label smoothing) are based on 2020–2024 crowd analysis and vision transformer literature ([report/literature_review.md](file:///d:/Stampede%20Detection/StampedeDetection/report/literature_review.md)).
+3. **Literature Foundation:** Architectural design choices (convolutional token stems, divided space-time attention, stochastic depth, label smoothing) are based on 2020–2024 crowd analysis and vision transformer literature ([report/literature_review.md](report/literature_review.md)).
 4. **Public Benchmark Datasets:** All data in `data/raw/` comes from standard public crowd analysis benchmarks.
 
 ---
 
 ## 2. Dataset Provenance & Folder Organization
 
-All datasets are organized under `data/raw/{normal,moderate,extreme}/` into `videos/` and `images/` with uniform lowercase `snake_case` filenames (see [report/data_cards.md](file:///d:/Stampede%20Detection/StampedeDetection/report/data_cards.md) for full data cards):
+All datasets are organized under `data/raw/{normal,moderate,extreme}/` into `videos/` and `images/` with uniform lowercase `snake_case` filenames (see [report/data_cards.md](report/data_cards.md) for full data cards):
 
 | Dataset Source | Type | Original Source URL | Curated Files in `data/raw/` |
 | :--- | :--- | :--- | :--- |
@@ -26,7 +26,7 @@ All datasets are organized under `data/raw/{normal,moderate,extreme}/` into `vid
 | **ShanghaiTech Part A & Part B** | Photos (`.jpg`) | `https://github.com/desenzhou/ShanghaiTechDataset` | **1,198 photos** ($482$ Part A + $716$ Part B; $330,165$ heads) |
 | **UCF-QNRF High-Density Counting** | Photos (`.jpg`) | `https://www.crcv.ucf.edu/data/ucf-qnrf/` | **1,535 photos** ($1,251,642$ annotated heads, up to $12,865$/frame) |
 
-### Summary by Crowd Severity Class ([data/raw/manifest.json](file:///d:/Stampede%20Detection/StampedeDetection/data/raw/manifest.json)):
+### Summary by Crowd Severity Class (`data/raw/manifest.json` in `data.zip`):
 
 | Severity Folder | Meaning | Video Clips (`videos/`) | Crowd Photos (`images/`) |
 | :--- | :--- | :---: | :---: |
@@ -62,14 +62,20 @@ StampedeDetection/
 │   └── methodology.md                    # Formal mathematical & architectural methodology
 ├── results/
 │   ├── checkpoints/                      # Trained from-scratch model weights (.pt)
+│   ├── figures/                          # Confusion matrices, curves, heatmaps & demo visuals
+│   ├── tables/                           # CSV & Markdown benchmark comparison tables
 │   ├── density_metrics.json              # Crowd density regressor evaluation (MAE=3.62, RMSE=4.38)
-│   └── smoke_run.json                    # Verified end-to-end smoke test output
+│   ├── experiment_summary.json           # Consolidated multi-seed benchmark summary
+│   ├── main_experiments.json             # Full UMN-3Scenes, LOSO, Courtyard-Mall & Wilcoxon results
+│   ├── smoke_run.json                    # Verified end-to-end smoke test output
+│   └── weak_4class_results.json          # Secondary weak self-derived 4-class evaluation
 ├── src/
 │   ├── datasets.py                       # Split leak guard, feature normalizer & clip dataset loaders
 │   ├── density.py                        # From-scratch crowd density regressor
 │   ├── evaluate.py                       # Binary/multi-class metrics, lead time & Wilcoxon test
 │   ├── features.py                       # 12 per-region spatio-temporal crowd dynamics formulas
 │   ├── flow.py                           # Farneback optical flow & direction encoding
+│   ├── infer.py                          # Video/image inference & self-contained synthetic demo
 │   ├── regions.py                        # GxG grid & position-velocity clustering
 │   ├── train.py                          # Staged training, cross-validation & ablation runner
 │   ├── visualize.py                      # Confusion matrices, curves, histograms & heatmap overlays
@@ -79,7 +85,10 @@ StampedeDetection/
 │       ├── hybrid.py                     # From-scratch Hybrid CNN-ViT-Temporal + Feature Branch model
 │       ├── temporal.py                   # Per-region LSTM / temporal attention aggregator
 │       └── vit.py                        # Factorized Space-Time Vision Transformer
-└── tests/                                # Full architecture verification script (tests/test.py)
+└── tests/
+    ├── test.py                           # End-to-end checkpoint evaluation (falls back to synthetic demo if data/raw is absent)
+    ├── test_architecture.py              # Pytest suite for models, physics features, splits & checkpoints
+    └── test_no_pretrained.py             # Pytest verification of zero pretrained weights
 ```
 
 ---
@@ -87,13 +96,17 @@ StampedeDetection/
 ## 4. Quickstart & Commands
 
 ```powershell
-# 1. Run architecture verification & print evaluation metrics
-& "C:\ProgramData\anaconda3\python.exe" tests/test.py
+# 1. Run unit & architecture verification tests (no external dataset required)
+python -m pytest -v
 
-# 2. Run staged training, evaluation, ablations, and figure generation
-& "C:\ProgramData\anaconda3\python.exe" -u -m src.train --stage smoke
-& "C:\ProgramData\anaconda3\python.exe" -u -m src.train --stage main
-& "C:\ProgramData\anaconda3\python.exe" -u -m src.train --stage ablations
-& "C:\ProgramData\anaconda3\python.exe" -u -m src.train --stage figures
+# 2. Run self-contained demo inference with trained checkpoints (or real evaluation if data.zip is extracted)
+python -m src.infer --demo
+python tests/test.py
+
+# 3. Run staged training, evaluation, ablations, and figure generation (requires data.zip from data/README.md)
+python -u -m src.train --stage smoke
+python -u -m src.train --stage main
+python -u -m src.train --stage ablations
+python -u -m src.train --stage figures
 ```
 

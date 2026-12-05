@@ -1,6 +1,6 @@
 # Dataset Data Cards
 
-All dataset statistics below are recorded from direct inspection of the video files and frame annotations in `data/raw/` (`data/raw/manifest.json`).
+All dataset statistics below describe the original public benchmark datasets and their curated organization under `data/raw/{normal,moderate,extreme}/{videos,images}/` (`data/raw/manifest.json` inside `data.zip`).
 
 ---
 

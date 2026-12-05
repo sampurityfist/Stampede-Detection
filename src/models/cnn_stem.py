@@ -9,6 +9,15 @@ import torch
 import torch.nn as nn
 
 
+def _make_conv_gn_gelu_block(in_channels: int, out_channels: int, stride: int) -> list[nn.Module]:
+    """Create a Conv2d -> GroupNorm -> GELU sequence without altering Sequential indexing."""
+    return [
+        nn.Conv2d(in_channels, out_channels, kernel_size=3, stride=stride, padding=1, bias=False),
+        nn.GroupNorm(num_groups=min(8, out_channels), num_channels=out_channels),
+        nn.GELU(),
+    ]
+
+
 class RegionCNNStem(nn.Module):
     """Convolutional stem that maps input frames (B, T, C, H, W) to region tokens (B, T, G, G, D)."""
 
@@ -26,42 +35,32 @@ class RegionCNNStem(nn.Module):
         self.enabled = enabled
 
         if enabled:
-            c1 = max(token_dim // 4, 16)
-            c2 = max(token_dim // 2, 32)
-            self.conv_blocks = nn.Sequential(
-                # Block 1
-                nn.Conv2d(in_channels, c1, kernel_size=3, stride=2, padding=1, bias=False),
-                nn.GroupNorm(num_groups=min(8, c1), num_channels=c1),
-                nn.GELU(),
-                # Block 2
-                nn.Conv2d(c1, c2, kernel_size=3, stride=2, padding=1, bias=False),
-                nn.GroupNorm(num_groups=min(8, c2), num_channels=c2),
-                nn.GELU(),
-                # Block 3
-                nn.Conv2d(c2, token_dim, kernel_size=3, stride=2, padding=1, bias=False),
-                nn.GroupNorm(num_groups=min(8, token_dim), num_channels=token_dim),
-                nn.GELU(),
-                # Block 4: spatial refinement before adaptive GxG pooling
-                nn.Conv2d(token_dim, token_dim, kernel_size=3, stride=1, padding=1, bias=False),
-                nn.GroupNorm(num_groups=min(8, token_dim), num_channels=token_dim),
-                nn.GELU(),
-            )
+            stage1_channels = max(token_dim // 4, 16)
+            stage2_channels = max(token_dim // 2, 32)
+            # Keep Sequential layer order intact so saved checkpoint keys match exactly.
+            layers = [
+                *_make_conv_gn_gelu_block(in_channels, stage1_channels, stride=2),
+                *_make_conv_gn_gelu_block(stage1_channels, stage2_channels, stride=2),
+                *_make_conv_gn_gelu_block(stage2_channels, token_dim, stride=2),
+                *_make_conv_gn_gelu_block(token_dim, token_dim, stride=1),
+            ]
+            self.conv_blocks = nn.Sequential(*layers)
             self.pool = nn.AdaptiveAvgPool2d((grid_size, grid_size))
         else:
-            # Ablation: no CNN stem; average pool raw channels per GxG cell and linearly project
+            # Ablation path: average pool raw channels per GxG cell and linearly project.
             self.pool = nn.AdaptiveAvgPool2d((grid_size, grid_size))
             self.linear_proj = nn.Linear(in_channels, token_dim)
 
         self._init_weights()
 
     def _init_weights(self) -> None:
-        for m in self.modules():
-            if isinstance(m, nn.Conv2d):
-                nn.init.kaiming_normal_(m.weight, mode="fan_out", nonlinearity="relu")
-            elif isinstance(m, nn.Linear):
-                nn.init.xavier_uniform_(m.weight)
-                if m.bias is not None:
-                    nn.init.zeros_(m.bias)
+        for module in self.modules():
+            if isinstance(module, nn.Conv2d):
+                nn.init.kaiming_normal_(module.weight, mode="fan_out", nonlinearity="relu")
+            elif isinstance(module, nn.Linear):
+                nn.init.xavier_uniform_(module.weight)
+                if module.bias is not None:
+                    nn.init.zeros_(module.bias)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         """Forward pass.
@@ -72,14 +71,13 @@ class RegionCNNStem(nn.Module):
         Returns:
             tokens: Region tokens of shape (B, T, G, G, token_dim).
         """
-        b, t, c, h, w = x.shape
-        flat = x.reshape(b * t, c, h, w)
+        batch_size, num_frames, channels, height, width = x.shape
+        flat_frames = x.reshape(batch_size * num_frames, channels, height, width)
         if self.enabled:
-            feat = self.conv_blocks(flat)
-            grid = self.pool(feat)  # (B*T, D, G, G)
-            grid = grid.permute(0, 2, 3, 1)  # (B*T, G, G, D)
+            conv_features = self.conv_blocks(flat_frames)
+            grid_tokens = self.pool(conv_features).permute(0, 2, 3, 1)  # (B*T, G, G, D)
         else:
-            pooled = self.pool(flat).permute(0, 2, 3, 1)  # (B*T, G, G, C_in)
-            grid = self.linear_proj(pooled)
-        return grid.reshape(b, t, self.grid_size, self.grid_size, self.token_dim)
+            pooled_channels = self.pool(flat_frames).permute(0, 2, 3, 1)  # (B*T, G, G, C_in)
+            grid_tokens = self.linear_proj(pooled_channels)
+        return grid_tokens.reshape(batch_size, num_frames, self.grid_size, self.grid_size, self.token_dim)
 

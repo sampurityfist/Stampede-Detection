@@ -10,6 +10,13 @@ import cv2
 import numpy as np
 
 
+def _to_grayscale(frame: np.ndarray) -> np.ndarray:
+    """Return a single-channel 2D grayscale array from a 2D or 3-channel BGR frame."""
+    if frame.ndim == 3:
+        return cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+    return frame
+
+
 def compute_farneback_flow(
     prev_gray: np.ndarray,
     next_gray: np.ndarray,
@@ -29,10 +36,8 @@ def compute_farneback_flow(
     Returns:
         flow: Float32 array of shape (H, W, 2) containing (dx, dy) in pixels/frame.
     """
-    if prev_gray.ndim == 3:
-        prev_gray = cv2.cvtColor(prev_gray, cv2.COLOR_BGR2GRAY)
-    if next_gray.ndim == 3:
-        next_gray = cv2.cvtColor(next_gray, cv2.COLOR_BGR2GRAY)
+    prev_gray = _to_grayscale(prev_gray)
+    next_gray = _to_grayscale(next_gray)
 
     prev_u8 = prev_gray.astype(np.uint8) if prev_gray.dtype != np.uint8 else prev_gray
     next_u8 = next_gray.astype(np.uint8) if next_gray.dtype != np.uint8 else next_gray
@@ -56,11 +61,11 @@ def flow_to_mag_sincos(flow: np.ndarray, eps: float = 1e-6) -> np.ndarray:
     """Convert (dx, dy) flow of shape (..., 2) to (mag, sin_theta, cos_theta) of shape (..., 3)."""
     dx = flow[..., 0]
     dy = flow[..., 1]
-    mag = np.sqrt(dx * dx + dy * dy)
-    denom = np.maximum(mag, eps)
-    sin_t = np.where(mag > eps, dy / denom, 0.0)
-    cos_t = np.where(mag > eps, dx / denom, 0.0)
-    return np.stack([mag, sin_t, cos_t], axis=-1).astype(np.float32)
+    magnitude = np.sqrt(dx * dx + dy * dy)
+    safe_denom = np.maximum(magnitude, eps)
+    sin_theta = np.where(magnitude > eps, dy / safe_denom, 0.0)
+    cos_theta = np.where(magnitude > eps, dx / safe_denom, 0.0)
+    return np.stack([magnitude, sin_theta, cos_theta], axis=-1).astype(np.float32)
 
 
 def compute_clip_flow_sequence(
@@ -78,14 +83,15 @@ def compute_clip_flow_sequence(
             or uses first transition so every frame index in the clip has valid motion.
         encoded_flows: (T, H, W, 3) if mode=='mag_sincos' else (T, H, W, 2).
     """
-    t_len = frames.shape[0]
-    if t_len < 2:
-        raise ValueError(f"Need at least 2 frames to compute optical flow, got {t_len}")
+    num_frames = frames.shape[0]
+    if num_frames < 2:
+        raise ValueError(f"Need at least 2 frames to compute optical flow, got {num_frames}")
 
-    h, w = frames.shape[1], frames.shape[2]
-    raw_flows = np.zeros((t_len, h, w, 2), dtype=np.float32)
-    for t in range(1, t_len):
-        raw_flows[t] = compute_farneback_flow(frames[t - 1], frames[t])
+    height, width = frames.shape[1], frames.shape[2]
+    raw_flows = np.zeros((num_frames, height, width, 2), dtype=np.float32)
+    for frame_idx in range(1, num_frames):
+        raw_flows[frame_idx] = compute_farneback_flow(frames[frame_idx - 1], frames[frame_idx])
+    # Duplicate frame 1 flow onto frame 0 so downstream T-frame models have valid motion at t=0.
     raw_flows[0] = raw_flows[1].copy()
 
     if mode == "mag_sincos":
@@ -104,6 +110,31 @@ def flip_flow_horizontal(flow_dxdy: np.ndarray) -> np.ndarray:
     return flipped
 
 
+def _find_best_block_displacement(
+    ref_block: np.ndarray,
+    padded_next: np.ndarray,
+    origin_y: int,
+    origin_x: int,
+    block_size: int,
+    search_radius: int,
+) -> tuple[float, float]:
+    """Return the (dx, dy) displacement minimizing sum of absolute differences for one block."""
+    best_sad = float("inf")
+    best_dx, best_dy = 0.0, 0.0
+    pad = search_radius
+    for dy in range(-search_radius, search_radius + 1):
+        for dx in range(-search_radius, search_radius + 1):
+            candidate_block = padded_next[
+                origin_y + pad + dy : origin_y + pad + dy + block_size,
+                origin_x + pad + dx : origin_x + pad + dx + block_size,
+            ]
+            sad = float(np.sum(np.abs(ref_block - candidate_block)))
+            if sad < best_sad:
+                best_sad = sad
+                best_dx, best_dy = float(dx), float(dy)
+    return best_dx, best_dy
+
+
 def compute_block_matching_flow_scratch(
     prev_gray: np.ndarray,
     next_gray: np.ndarray,
@@ -115,32 +146,18 @@ def compute_block_matching_flow_scratch(
     Provides an alternative non-pretrained flow estimator (inspired by all-pairs correlation
     lookup in Teed & Deng, ECCV 2020, without any neural weights) to compare against Farneback.
     """
-    if prev_gray.ndim == 3:
-        prev_gray = cv2.cvtColor(prev_gray, cv2.COLOR_BGR2GRAY)
-    if next_gray.ndim == 3:
-        next_gray = cv2.cvtColor(next_gray, cv2.COLOR_BGR2GRAY)
-    p = prev_gray.astype(np.float32)
-    n = next_gray.astype(np.float32)
-    h, w = p.shape
-    flow = np.zeros((h, w, 2), dtype=np.float32)
-    pad = search_radius
-    n_pad = np.pad(n, ((pad, pad), (pad, pad)), mode="edge")
+    prev_f32 = _to_grayscale(prev_gray).astype(np.float32)
+    next_f32 = _to_grayscale(next_gray).astype(np.float32)
+    height, width = prev_f32.shape
+    flow = np.zeros((height, width, 2), dtype=np.float32)
+    padded_next = np.pad(next_f32, ((search_radius, search_radius), (search_radius, search_radius)), mode="edge")
 
-    for y in range(0, h - block_size + 1, block_size):
-        for x in range(0, w - block_size + 1, block_size):
-            ref = p[y : y + block_size, x : x + block_size]
-            best_sad = float("inf")
-            best_dx, best_dy = 0.0, 0.0
-            for dy in range(-search_radius, search_radius + 1):
-                for dx in range(-search_radius, search_radius + 1):
-                    cand = n_pad[
-                        y + pad + dy : y + pad + dy + block_size,
-                        x + pad + dx : x + pad + dx + block_size,
-                    ]
-                    sad = float(np.sum(np.abs(ref - cand)))
-                    if sad < best_sad:
-                        best_sad = sad
-                        best_dx, best_dy = float(dx), float(dy)
+    for y in range(0, height - block_size + 1, block_size):
+        for x in range(0, width - block_size + 1, block_size):
+            ref_block = prev_f32[y : y + block_size, x : x + block_size]
+            best_dx, best_dy = _find_best_block_displacement(
+                ref_block, padded_next, y, x, block_size, search_radius
+            )
             flow[y : y + block_size, x : x + block_size, 0] = best_dx
             flow[y : y + block_size, x : x + block_size, 1] = best_dy
     return flow

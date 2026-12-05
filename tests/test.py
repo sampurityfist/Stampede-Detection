@@ -44,7 +44,7 @@ from src.evaluate import (
     compute_classification_metrics,
     summarize_lead_times,
 )
-from src.features import FEATURE_NAMES, NUM_REGION_FEATURES, extract_clip_region_features
+from src.features import FEATURE_NAMES, extract_clip_region_features
 from src.flow import compute_farneback_flow, flow_to_mag_sincos
 from src.train import (
     CKPT_DIR,
@@ -87,7 +87,6 @@ def load_trained_models(device: torch.device) -> tuple[ScratchDensityRegressor, 
     """Load the existing trained density regressor and hybrid stampede model checkpoints."""
     cfg = yaml.safe_load((REPO_ROOT / "configs" / "default.yaml").read_text(encoding="utf-8"))
     model_cfg = cfg["model"].copy()
-    model_cfg["token_dim"] = 64  # Matches run_main_experiments() checkpoint in src/train.py
 
     ckpt_path = CKPT_DIR / "main_hybrid_seed42.pt"
     if not ckpt_path.exists():
@@ -95,7 +94,7 @@ def load_trained_models(device: torch.device) -> tuple[ScratchDensityRegressor, 
             f"Trained model checkpoint not found at {ckpt_path}. Run `python -m src.train --stage main` first."
         )
 
-    density_model, density_metrics = load_or_train_density_model(device)
+    density_model, _ = load_or_train_density_model(device)
     hybrid_model = build_model("hybrid", model_cfg, device)
     hybrid_model.load_state_dict(torch.load(ckpt_path, map_location=device, weights_only=True))
     hybrid_model.eval()
@@ -304,7 +303,7 @@ def plot_evaluation_dashboard(
     ax2 = axes[1]
     cm = np.asarray(test_metrics["confusion_matrix"], dtype=int)
     im = ax2.imshow(cm, cmap="Blues")
-    ax2.set_title("Test Confusion Matrix (168 Clips)", fontsize=11, fontweight="bold")
+    ax2.set_title(f"Test Confusion Matrix ({int(cm.sum())} Clips)", fontsize=11, fontweight="bold")
     ax2.set_xticks([0, 1])
     ax2.set_yticks([0, 1])
     ax2.set_xticklabels(["Normal (0)", "Stampede (1)"], fontsize=9)
@@ -478,16 +477,53 @@ def plot_photo_clusters(
     fig.savefig(out_path, bbox_inches="tight")
 
 
-def run_full_evaluation() -> None:
+def _has_real_dataset() -> bool:
+    """Return True if raw or processed dataset files are present locally."""
+    has_proc = all((PROC_DIR / c / "videos_features.npz").exists() for c in ("normal", "moderate", "extreme"))
+    has_raw_imgs = all(p.exists() for _, p in TEST_PHOTOS)
+    has_raw_vids = any(
+        (RAW_DIR / c / "videos").exists() and any((RAW_DIR / c / "videos").glob("*"))
+        for c in ("normal", "moderate", "extreme")
+    )
+    return (has_proc or has_raw_vids) and has_raw_imgs
+
+
+def _run_demo_fallback(
+    density_model: ScratchDensityRegressor,
+    hybrid_model: Any,
+    model_cfg: dict[str, Any],
+) -> None:
+    """Run checkpoint verification and synthetic demo when external benchmark files are absent."""
+    from src.infer import run_demo
+
+    print("=" * 78)
+    print("  NOTE: EXTERNAL DATASET NOT PRESENT — RUNNING CHECKPOINT & DEMO VERIFICATION")
+    print("=" * 78)
+    print("  Raw/processed benchmark files (5.6 GB) are hosted externally (see data/README.md).")
+    print("  Running trained checkpoint verification and self-contained synthetic demo...")
+    demo_summary = run_demo()
+    print("\n[1] TRAINED CHECKPOINTS VERIFIED")
+    print("-" * 78)
+    print(f"  HybridStampedeModel params:    {sum(p.numel() for p in hybrid_model.parameters()):,}")
+    print(f"  ScratchDensityRegressor params:{sum(p.numel() for p in density_model.parameters()):,}")
+    print(f"  Config (configs/default.yaml): {json.dumps(model_cfg)}")
+    print("\n[2] SYNTHETIC CROWD-TRANSITION DEMO OUTPUT")
+    print("-" * 78)
+    print(json.dumps(demo_summary, indent=2))
+    print("=" * 78)
+    print("[SUCCESS] Checkpoint verification and synthetic demo inference complete.")
+
+
+def _print_dataset_assumptions(model_cfg: dict[str, Any]) -> None:
     print("=" * 78)
     print("  NOTE: INPUT PHOTOS & CONTEXT ASSUMPTIONS")
     print("=" * 78)
     print("  - Input Photos Used (1 per severity class from data/raw/):")
-    for gt_lbl, p in TEST_PHOTOS:
-        print(f"      * {gt_lbl:8s}: {p.relative_to(REPO_ROOT)}")
+    for gt_label, photo_path in TEST_PHOTOS:
+        print(f"      * {gt_label:8s}: {photo_path.relative_to(REPO_ROOT)}")
     print("  - Assumptions:")
     print("      1. Trained artifact loaded: results/checkpoints/main_hybrid_seed42.pt")
-    print("         (token_dim=64, matching src/train.py run_main_experiments) +")
+    print(f"         (token_dim={model_cfg['token_dim']}, matching configs/default.yaml) +")
     print("         results/checkpoints/density_regressor.pt (no retraining performed).")
     print("      2. Static photos have no inter-frame motion; each photo is replicated")
     print("         across T=16 frames with Farneback zero-displacement flow and real")
@@ -499,55 +535,67 @@ def run_full_evaluation() -> None:
     print("         images (20/class) from data/processed/*/images_counting.npz.")
     print("=" * 78)
 
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    density_model, hybrid_model, cfg, model_cfg = load_trained_models(device)
 
-    # 1. Load cached video features & rebuild exact UMN-3Scenes train/val/test split
+def _evaluate_umn3_test_split(
+    cfg: dict[str, Any],
+    model_cfg: dict[str, Any],
+    density_model: ScratchDensityRegressor,
+    hybrid_model: Any,
+    main_summary: dict[str, Any] | None,
+    device: torch.device,
+) -> tuple[FeatureNormalizer, dict[str, Any], float]:
+    """Rebuild UMN-3Scenes split, evaluate trained checkpoint on test set, and print metrics."""
+    from sklearn.metrics import roc_auc_score
+
+    data_cfg = cfg["data"]
+    img_size = int(data_cfg.get("img_size", 84))
+    stride = int(data_cfg.get("stride", 2))
+    clip_len = int(data_cfg.get("clip_len", 16))
+    train_step = int(data_cfg.get("train_clip_step", 8))
+    eval_step = int(data_cfg.get("eval_clip_step", 4))
+    crop_top = int(data_cfg.get("crop_top_banner_px", 42))
+    grid_size = int(model_cfg.get("grid_size", 7))
+
     umn3_cache = extract_and_cache_subclips(
         UMN_3SCENES_SUBCLIPS,
         raw_dir=RAW_DIR,
         cache_path=PROC_DIR / "normal" / "videos_features.npz",
         density_model=density_model,
-        img_size=84,
-        frame_stride=2,
+        img_size=img_size,
+        frame_stride=stride,
+        crop_top_banner_px=crop_top,
         device=device,
     )
-    tr_vids = ["umn_s1_c1", "umn_s2_c1", "umn_s2_c2", "umn_s2_c3", "umn_s2_c5", "umn_s3_c1", "umn_s3_c2"]
-    va_vids = ["umn_s2_c4", "umn_s3_c3"]
-    te_vids = ["umn_s1_c2", "umn_s2_c6"]
+    train_vids = ["umn_s1_c1", "umn_s2_c1", "umn_s2_c2", "umn_s2_c3", "umn_s2_c5", "umn_s3_c1", "umn_s3_c2"]
+    val_vids = ["umn_s2_c4", "umn_s3_c3"]
+    test_vids = ["umn_s1_c2", "umn_s2_c6"]
 
-    tr_recs = build_clips_from_subclips(umn3_cache, tr_vids, clip_len=16, clip_step=8, grid_size=7)
-    va_recs = build_clips_from_subclips(umn3_cache, va_vids, clip_len=16, clip_step=8, grid_size=7)
-    te_recs = build_clips_from_subclips(umn3_cache, te_vids, clip_len=16, clip_step=4, grid_size=7)
+    train_records = build_clips_from_subclips(umn3_cache, train_vids, clip_len=clip_len, clip_step=train_step, grid_size=grid_size)
+    val_records = build_clips_from_subclips(umn3_cache, val_vids, clip_len=clip_len, clip_step=train_step, grid_size=grid_size)
+    test_records = build_clips_from_subclips(umn3_cache, test_vids, clip_len=clip_len, clip_step=eval_step, grid_size=grid_size)
 
-    normalizer = FeatureNormalizer().fit(tr_recs)
-    val_ds = CrowdClipDataset(va_recs, normalizer, feature_mode="per_region_spatiotemporal", augment=False, seed=42)
-    test_ds = CrowdClipDataset(te_recs, normalizer, feature_mode="per_region_spatiotemporal", augment=False, seed=42)
+    normalizer = FeatureNormalizer().fit(train_records)
+    val_ds = CrowdClipDataset(val_records, normalizer, feature_mode="per_region_spatiotemporal", augment=False, seed=42)
+    test_ds = CrowdClipDataset(test_records, normalizer, feature_mode="per_region_spatiotemporal", augment=False, seed=42)
 
-    # 2. Evaluate trained model on full validation & test sets
-    t0 = time.time()
+    start_time = time.time()
     val_pred = predict_dataset(hybrid_model, val_ds, batch_size=32, device=device)
-    opt_th = select_optimal_threshold_on_val(val_pred["labels"], val_pred["probs"][:, 1])
+    opt_threshold = select_optimal_threshold_on_val(val_pred["labels"], val_pred["probs"][:, 1])
     test_pred = predict_dataset(hybrid_model, test_ds, batch_size=32, device=device)
-    eval_sec = time.time() - t0
+    eval_seconds = time.time() - start_time
 
     y_true = test_pred["labels"]
     y_prob = test_pred["probs"][:, 1]
-    y_pred = (y_prob >= opt_th).astype(np.int64)
+    y_pred = (y_prob >= opt_threshold).astype(np.int64)
     test_metrics = compute_classification_metrics(y_true, y_pred, y_prob)
-    lead_records = build_video_lead_records(test_pred, te_recs)
-    lead_summary = summarize_lead_times(lead_records, threshold=opt_th, fps=30.0)
-
-    from sklearn.metrics import roc_auc_score
+    lead_records = build_video_lead_records(test_pred, test_records)
+    lead_summary = summarize_lead_times(lead_records, threshold=opt_threshold, fps=30.0)
     roc_auc = float(roc_auc_score(y_true, y_prob)) if len(np.unique(y_true)) == 2 else None
-
-    main_summary_path = RESULTS_DIR / "main_experiments.json"
-    main_summary = json.loads(main_summary_path.read_text(encoding="utf-8")) if main_summary_path.exists() else None
 
     print("\n[1] FULL TEST DATA EVALUATION (UMN-3Scenes Test Split: 168 clips)")
     print("-" * 78)
-    print(f"  Evaluation Time:         {eval_sec:.2f}s ({eval_sec / len(te_recs) * 1000:.2f} ms/clip)")
-    print(f"  Validation Threshold:    {opt_th:.4f}")
+    print(f"  Evaluation Time:         {eval_seconds:.2f}s ({eval_seconds / len(test_records) * 1000:.2f} ms/clip)")
+    print(f"  Validation Threshold:    {opt_threshold:.4f}")
     print(f"  Accuracy:                {test_metrics['accuracy'] * 100:.2f}% ({test_metrics['accuracy']:.4f})")
     print(f"  Precision:               {test_metrics['precision']:.4f}")
     print(f"  Recall (Sensitivity):    {test_metrics['recall']:.4f}")
@@ -555,79 +603,130 @@ def run_full_evaluation() -> None:
     print(f"  False-Alarm Rate (FAR):  {test_metrics['false_alarm_rate']:.4f}")
     if roc_auc is not None:
         print(f"  ROC-AUC:                 {roc_auc:.4f}")
-    print(f"  Mean Region Risk Prob:   {float(np.mean(test_pred['region_probs'])):.4f} (max={float(np.max(test_pred['region_probs'])):.4f})")
+    print(
+        f"  Mean Region Risk Prob:   {float(np.mean(test_pred['region_probs'])):.4f} "
+        f"(max={float(np.max(test_pred['region_probs'])):.4f})"
+    )
     print(f"  Confusion Matrix (2x2):  {test_metrics['confusion_matrix']}  [[TN, FP], [FN, TP]]")
     print(f"  Mean Lead Time:          {lead_summary['mean_lead_frames']} frames ({lead_summary['mean_lead_seconds']}s)")
     if main_summary:
-        u3_m = main_summary["umn_3scenes_subclip_split"]["main_per_region"]
-        u3_b = main_summary["umn_3scenes_subclip_split"]["baseline_global"]
-        print(f"  3-Seed Benchmark (Main): Acc={u3_m['accuracy_mean']:.4f}±{u3_m['accuracy_std']:.4f}, F1={u3_m['f1_mean']:.4f}±{u3_m['f1_std']:.4f}, FAR={u3_m['false_alarm_rate_mean']:.4f}")
-        print(f"  3-Seed Benchmark (Base): Acc={u3_b['accuracy_mean']:.4f}±{u3_b['accuracy_std']:.4f}, F1={u3_b['f1_mean']:.4f}±{u3_b['f1_std']:.4f}, FAR={u3_b['false_alarm_rate_mean']:.4f}")
+        u3_main = main_summary["umn_3scenes_subclip_split"]["main_per_region"]
+        u3_base = main_summary["umn_3scenes_subclip_split"]["baseline_global"]
+        print(
+            f"  3-Seed Benchmark (Main): Acc={u3_main['accuracy_mean']:.4f}±{u3_main['accuracy_std']:.4f}, "
+            f"F1={u3_main['f1_mean']:.4f}±{u3_main['f1_std']:.4f}, FAR={u3_main['false_alarm_rate_mean']:.4f}"
+        )
+        print(
+            f"  3-Seed Benchmark (Base): Acc={u3_base['accuracy_mean']:.4f}±{u3_base['accuracy_std']:.4f}, "
+            f"F1={u3_base['f1_mean']:.4f}±{u3_base['f1_std']:.4f}, FAR={u3_base['false_alarm_rate_mean']:.4f}"
+        )
+    return normalizer, test_metrics, opt_threshold
 
-    # 3. 3-Photo Cluster Analysis (Normal, Moderate, Extreme)
+
+def _run_three_photo_cluster_analysis(
+    density_model: ScratchDensityRegressor,
+    hybrid_model: Any,
+    normalizer: FeatureNormalizer,
+    device: torch.device,
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Fit 3-class severity clusters and classify the three sample photos."""
     print("\n[2] THREE-PHOTO CLUSTER ANALYSIS (Normal=Green, Moderate=Orange, Extreme=Red)")
     print("-" * 78)
     cluster_model = fit_3class_clusters(density_model, hybrid_model, normalizer, device, samples_per_class=20, seed=42)
     print("  Cluster-to-Label Mapping (sorted by ascending density centroid):")
-    for cid, lbl in cluster_model["cluster_to_label"].items():
-        c_raw = cluster_model["centroids_raw"][cid]
+    for cid, label in cluster_model["cluster_to_label"].items():
+        centroid_raw = cluster_model["centroids_raw"][cid]
         print(
-            f"    Cluster {cid} -> {lbl.upper():8s} (Color={CLUSTER_COLORS[lbl]}) | "
-            f"Centroid: head_count={c_raw[0]:.1f}, mean_dens={c_raw[1]:.5f}, max_dens={c_raw[2]:.5f}, risk={c_raw[3]:.4f}"
+            f"    Cluster {cid} -> {label.upper():8s} (Color={CLUSTER_COLORS[label]}) | "
+            f"Centroid: head_count={centroid_raw[0]:.1f}, mean_dens={centroid_raw[1]:.5f}, "
+            f"max_dens={centroid_raw[2]:.5f}, risk={centroid_raw[3]:.4f}"
         )
 
     photo_results: list[dict[str, Any]] = []
-    for idx, (gt_lbl, photo_path) in enumerate(TEST_PHOTOS, start=1):
+    for idx, (gt_label, photo_path) in enumerate(TEST_PHOTOS, start=1):
         bgr = cv2.imread(str(photo_path))
         if bgr is None:
             raise FileNotFoundError(f"Could not read test photo: {photo_path}")
-        res = run_single_image_through_pipeline(bgr, density_model, hybrid_model, normalizer, device)
-        c_assign = classify_photo_cluster(cluster_model, res["cluster_vector"])
-        res["cluster_assignment"] = c_assign
-        res["gt_label"] = gt_lbl
-        res["path"] = str(photo_path.relative_to(REPO_ROOT))
-        photo_results.append(res)
+        result = run_single_image_through_pipeline(bgr, density_model, hybrid_model, normalizer, device)
+        assignment = classify_photo_cluster(cluster_model, result["cluster_vector"])
+        result["cluster_assignment"] = assignment
+        result["gt_label"] = gt_label
+        result["path"] = str(photo_path.relative_to(REPO_ROOT))
+        photo_results.append(result)
 
-        pred_lbl = c_assign["label"]
-        cid = c_assign["cluster_id"]
-        print(f"\n  Photo {idx}: {res['path']} (Ground Truth: {gt_lbl.upper()})")
-        print(f"    -> Assigned Cluster: Cluster {cid} -> Label: {pred_lbl.upper()} (Color: {c_assign['color']})")
-        print(f"    -> Centroid Distances [C0, C1, C2]: {c_assign['distances']}")
+        pred_label = assignment["label"]
+        cid = assignment["cluster_id"]
+        print(f"\n  Photo {idx}: {result['path']} (Ground Truth: {gt_label.upper()})")
+        print(f"    -> Assigned Cluster: Cluster {cid} -> Label: {pred_label.upper()} (Color: {assignment['color']})")
+        print(f"    -> Centroid Distances [C0, C1, C2]: {assignment['distances']}")
         print(
-            f"    -> Key Measurements: Predicted Head Count={res['pred_head_count']:.2f}, "
-            f"Mean Region Density={res['mean_region_density']:.5f}, Peak Region Density={res['max_region_density']:.5f}, "
-            f"Mean Region Risk={res['mean_region_risk']:.4f}, ViT Attention Peak={res['vit_attn_peak']:.4f}"
+            f"    -> Key Measurements: Predicted Head Count={result['pred_head_count']:.2f}, "
+            f"Mean Region Density={result['mean_region_density']:.5f}, Peak Region Density={result['max_region_density']:.5f}, "
+            f"Mean Region Risk={result['mean_region_risk']:.4f}, ViT Attention Peak={result['vit_attn_peak']:.4f}"
         )
         print(
-            f"    -> Justification: Assigned to Cluster {cid} ({pred_lbl}) because its predicted crowd count "
-            f"({res['pred_head_count']:.1f} heads) and peak regional density ({res['max_region_density']:.5f}) "
+            f"    -> Justification: Assigned to Cluster {cid} ({pred_label}) because its predicted crowd count "
+            f"({result['pred_head_count']:.1f} heads) and peak regional density ({result['max_region_density']:.5f}) "
             f"are closest to Cluster {cid}'s centroid ({cluster_model['centroids_raw'][cid, 0]:.1f} heads) "
-            f"with distance {c_assign['distances'][cid]:.4f}."
+            f"with distance {assignment['distances'][cid]:.4f}."
         )
         print("    -> All 12 Extracted Region Features (frame-mean):")
-        feat_str = ", ".join(f"{k}={v:.5f}" for k, v in res["raw_features_mean"].items())
+        feat_str = ", ".join(f"{name}={val:.5f}" for name, val in result["raw_features_mean"].items())
         print(f"       {feat_str}")
 
-    # 4. Generate and save evaluation & cluster graphs
+    return cluster_model, photo_results
+
+
+def run_full_evaluation() -> None:
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    density_model, hybrid_model, cfg, model_cfg = load_trained_models(device)
+
+    if not _has_real_dataset():
+        _run_demo_fallback(density_model, hybrid_model, model_cfg)
+        return
+
+    _print_dataset_assumptions(model_cfg)
+    main_summary_path = RESULTS_DIR / "main_experiments.json"
+    main_summary = json.loads(main_summary_path.read_text(encoding="utf-8")) if main_summary_path.exists() else None
+
+    normalizer, test_metrics, opt_threshold = _evaluate_umn3_test_split(
+        cfg, model_cfg, density_model, hybrid_model, main_summary, device
+    )
+    cluster_model, photo_results = _run_three_photo_cluster_analysis(
+        density_model, hybrid_model, normalizer, device
+    )
+
     eval_fig_path = FIG_DIR / "test_evaluation_metrics.png"
     cluster_fig_path = FIG_DIR / "photo_cluster_analysis.png"
     plot_evaluation_dashboard(test_metrics, main_summary, eval_fig_path)
     plot_photo_clusters(photo_results, cluster_model, cluster_fig_path)
-    print(f"\n[3] GRAPHS SAVED")
+    print("\n[3] GRAPHS SAVED")
     print("-" * 78)
     print(f"  - Model Metrics & Teacher Comparison: {eval_fig_path}")
     print(f"  - 3-Photo Cluster Analysis Graph:     {cluster_fig_path}")
 
-    # 5. Print Full Parameter List (Model, Preprocessing, Clustering, Thresholds)
     total_params = sum(p.numel() for p in hybrid_model.parameters())
     print("\n[4] FULL PARAMETERS & CONFIGURATION LIST")
     print("-" * 78)
     print(f"  Model Hyperparameters:   {json.dumps(model_cfg)}")
-    print(f"  Total Trainable Params:  {total_params:,} (HybridStampedeModel) + {sum(p.numel() for p in density_model.parameters()):,} (DensityRegressor)")
+    print(
+        f"  Total Trainable Params:  {total_params:,} (HybridStampedeModel) + "
+        f"{sum(p.numel() for p in density_model.parameters()):,} (DensityRegressor)"
+    )
     print(f"  Feature Branch (12):     {list(FEATURE_NAMES)}")
-    print(f"  Preprocessing Settings:  img_size=84, frame_stride=2, clip_len=16, crop_top_banner_px=42, flow=Farneback(pyr=0.5, lvls=3, win=15, iter=3, poly_n=5, sigma=1.2), flow_encoding=mag_sincos, normalizer=TrainOnlyZScore")
-    print(f"  Clustering Parameters:   method=KMeans(3), features={cluster_model['cluster_features']}, max_iter={cluster_model['max_iter']}, seed={cluster_model['seed']}, colors={CLUSTER_COLORS}")
-    print(f"  Classification Thresholds: binary_val_threshold={opt_th:.4f}, cluster_mapping={cluster_model['cluster_to_label']}")
+    print(
+        "  Preprocessing Settings:  img_size=84, frame_stride=2, clip_len=16, crop_top_banner_px=42, "
+        "flow=Farneback(pyr=0.5, lvls=3, win=15, iter=3, poly_n=5, sigma=1.2), "
+        "flow_encoding=mag_sincos, normalizer=TrainOnlyZScore"
+    )
+    print(
+        f"  Clustering Parameters:   method=KMeans(3), features={cluster_model['cluster_features']}, "
+        f"max_iter={cluster_model['max_iter']}, seed={cluster_model['seed']}, colors={CLUSTER_COLORS}"
+    )
+    print(
+        f"  Classification Thresholds: binary_val_threshold={opt_threshold:.4f}, "
+        f"cluster_mapping={cluster_model['cluster_to_label']}"
+    )
     print("=" * 78)
     print("[SUCCESS] Full evaluation and 3-photo cluster analysis complete.")
 

@@ -48,19 +48,21 @@ class TemporalAggregator(nn.Module):
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         """Aggregate (B, T, G, G, D) over T -> (B, G, G, D)."""
-        b, t, g1, g2, d = x.shape
+        batch_size, num_frames, grid_rows, grid_cols, embed_dim = x.shape
         if not self.enabled:
             return x.mean(dim=1)
 
-        seq = x.permute(0, 2, 3, 1, 4).reshape(b * g1 * g2, t, d)
+        region_sequences = x.permute(0, 2, 3, 1, 4).reshape(
+            batch_size * grid_rows * grid_cols, num_frames, embed_dim
+        )
         if self.mode == "lstm":
-            out, _ = self.lstm(seq)
-            # Combine last hidden state and temporal mean for stable gradient flow
-            pooled = 0.5 * (out[:, -1, :] + out.mean(dim=1))
-            pooled = self.norm(pooled)
+            lstm_outputs, _ = self.lstm(region_sequences)
+            # Blend last step and temporal mean to preserve both late-frame sensitivity and gradient flow.
+            aggregated = 0.5 * (lstm_outputs[:, -1, :] + lstm_outputs.mean(dim=1))
+            aggregated = self.norm(aggregated)
         else:
-            attn_out, _ = self.attn(seq, seq, seq, need_weights=False)
-            weights = torch.softmax(self.score_proj(attn_out), dim=1)
-            pooled = self.norm(torch.sum(attn_out * weights, dim=1))
-        return pooled.reshape(b, g1, g2, d)
+            attn_outputs, _ = self.attn(region_sequences, region_sequences, region_sequences, need_weights=False)
+            attn_weights = torch.softmax(self.score_proj(attn_outputs), dim=1)
+            aggregated = self.norm(torch.sum(attn_outputs * attn_weights, dim=1))
+        return aggregated.reshape(batch_size, grid_rows, grid_cols, embed_dim)
 

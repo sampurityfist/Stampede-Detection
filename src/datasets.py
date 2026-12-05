@@ -19,7 +19,7 @@ from src.features import (
     mask_ablation_features,
     to_global_baseline_features,
 )
-from src.flow import compute_farneback_flow, flip_flow_horizontal, flow_to_mag_sincos
+from src.flow import compute_clip_flow_sequence, flow_to_mag_sincos
 
 
 @dataclass(frozen=True)
@@ -39,7 +39,7 @@ class SubClipSpec:
     crop_width_end: int | None = None
 
 
-# Exact inspected sub-clips of UMN data/raw/umn/crowd_activity_all.avi (7,739 frames across 3 scenes, 11 sub-clips)
+# UMN 3-Scenes event boundaries (7,739 frames across 11 clips).
 UMN_3SCENES_SUBCLIPS: tuple[SubClipSpec, ...] = (
     SubClipSpec("umn_s1_c1", "UMN_3Scenes", "scene_1_lawn", "umn/crowd_activity_all.avi", 0, 624, 525, 614),
     SubClipSpec("umn_s1_c2", "UMN_3Scenes", "scene_1_lawn", "umn/crowd_activity_all.avi", 625, 1452, 1330, 1439),
@@ -54,8 +54,7 @@ UMN_3SCENES_SUBCLIPS: tuple[SubClipSpec, ...] = (
     SubClipSpec("umn_s3_c3", "UMN_3Scenes", "scene_3_plaza", "umn/crowd_activity_all.avi", 6931, 7738, 7700, 7719),
 )
 
-# Non-overlapping contiguous event segments from data/raw/umn/abnormal_crowd_activity_mall.avi (13,285 frames)
-# Left panel x in [0, 320) is clean raw overhead courtyard video; middle/right panels carry UMN alarm flags.
+# UMN courtyard segments (13,285 frames); use the clean left video panel.
 UMN_COURTYARD_MALL_SUBCLIPS: tuple[SubClipSpec, ...] = (
     SubClipSpec("mall_seg_1", "UMN_Courtyard_Mall", "courtyard_A", "umn/abnormal_crowd_activity_mall.avi", 1450, 1950, 1780, 1920, crop_top_px=0, crop_width_end=320),
     SubClipSpec("mall_seg_2", "UMN_Courtyard_Mall", "courtyard_A", "umn/abnormal_crowd_activity_mall.avi", 2000, 2450, 2190, 2380, crop_top_px=0, crop_width_end=320),
@@ -108,12 +107,89 @@ class FeatureNormalizer:
         return ((feats - self.mean) / self.std).astype(np.float32)
 
 
+def _infer_video_metadata(video_path: Path, video_index: int) -> tuple[str, bool, bool, str]:
+    """Infer split, dataset flags, and source dataset name from a curated video path."""
+    stem = video_path.stem.lower()
+    if stem.startswith("train_"):
+        split = "train"
+    elif stem.startswith("val_"):
+        split = "val"
+    elif stem.startswith("test_"):
+        split = "test"
+    elif video_index % 7 == 0:
+        split = "test"
+    elif video_index % 7 == 1:
+        split = "val"
+    else:
+        split = "train"
+
+    is_umn3 = "umn_3scenes" in stem
+    is_mall = "umn_mall" in stem
+    if is_umn3:
+        source_dataset = "UMN_3Scenes"
+    elif is_mall:
+        source_dataset = "UMN_Courtyard_Mall"
+    elif "violent_flows" in stem:
+        source_dataset = "Violent_Flows"
+    else:
+        source_dataset = "Custom"
+    return split, is_umn3, is_mall, source_dataset
+
+
+def _sample_and_preprocess_video_frames(
+    video_path: Path,
+    img_size: int,
+    frame_stride: int,
+    crop_top_banner_px: int,
+    is_umn3: bool,
+    is_mall: bool,
+    min_frames: int = 16,
+) -> tuple[float, np.ndarray, np.ndarray] | None:
+    """Read, crop dataset-specific borders, resize, and pad a video to at least min_frames."""
+    cap = cv2.VideoCapture(str(video_path))
+    if not cap.isOpened():
+        return None
+
+    fps = float(cap.get(cv2.CAP_PROP_FPS)) or 25.0
+    sampled_bgr: list[np.ndarray] = []
+    sampled_gray: list[np.ndarray] = []
+    raw_frame_idx = 0
+    # Limit non-UMN clips to 20 sampled frames for faster processing.
+    max_sampled = 400 if (is_umn3 or is_mall) else 20
+
+    while len(sampled_bgr) < max_sampled:
+        ok, frame = cap.read()
+        if not ok:
+            break
+        if raw_frame_idx % frame_stride == 0:
+            if is_umn3 and frame.shape[0] >= 200 and crop_top_banner_px > 0:
+                frame = frame[crop_top_banner_px:, :]
+            if is_mall and frame.shape[1] >= 900:
+                # Keep the clean courtyard panel; discard alarm overlays.
+                frame = frame[:, :320]
+            resized = cv2.resize(frame, (img_size, img_size), interpolation=cv2.INTER_AREA)
+            sampled_bgr.append(resized)
+            sampled_gray.append(cv2.cvtColor(resized, cv2.COLOR_BGR2GRAY))
+        raw_frame_idx += 1
+    cap.release()
+
+    if not sampled_bgr:
+        return None
+
+    while len(sampled_bgr) < min_frames:
+        sampled_bgr.append(sampled_bgr[-1].copy())
+        sampled_gray.append(sampled_gray[-1].copy())
+
+    return fps, np.stack(sampled_bgr, axis=0), np.stack(sampled_gray, axis=0)
+
+
 def extract_and_cache_severity_videos(
     raw_dir: Path,
     proc_dir: Path,
     density_model: ScratchDensityRegressor,
     img_size: int = 84,
     frame_stride: int = 2,
+    crop_top_banner_px: int = 42,
     device: torch.device | None = None,
 ) -> dict[str, dict[str, dict[str, Any]]]:
     """Calculate or load data/processed/{normal,moderate,extreme}/videos_features.npz mirroring data/raw/.
@@ -128,104 +204,165 @@ def extract_and_cache_severity_videos(
     class_map = [("normal", 0, 0), ("moderate", 1, 1), ("extreme", 2, 1)]
     all_caches: dict[str, dict[str, dict[str, Any]]] = {}
 
-    for cls_name, sev_label, bin_label in class_map:
+    has_all_caches = all((proc_dir / cls_name / "videos_features.npz").exists() for cls_name, _, _ in class_map)
+    if not has_all_caches:
+        has_any_raw = any(
+            (raw_dir / cls_name / "videos").exists()
+            and any(
+                path.is_file() and path.suffix.lower() in {".avi", ".mp4", ".mov"}
+                for path in (raw_dir / cls_name / "videos").glob("*")
+            )
+            for cls_name, _, _ in class_map
+        )
+        if not has_any_raw:
+            raise FileNotFoundError(
+                f"No processed caches in '{proc_dir}' and no raw video files in '{raw_dir}/{{normal,moderate,extreme}}/videos/'. "
+                "See data/README.md to download data.zip, or run `python -m src.infer --demo` / `pytest` for synthetic verification."
+            )
+
+    for cls_name, severity_label, binary_label in class_map:
         out_npz = proc_dir / cls_name / "videos_features.npz"
         if out_npz.exists():
-            all_caches[cls_name] = np.load(out_npz, allow_pickle=True)["videos"].item()
-            continue
-
-        vdir = raw_dir / cls_name / "videos"
-        vid_files = sorted(
-            [p for p in vdir.glob("*") if p.is_file() and p.suffix.lower() in {".avi", ".mp4", ".mov"}]
-        ) if vdir.exists() else []
-
-        cls_dict: dict[str, dict[str, Any]] = {}
-        for idx_v, vpath in enumerate(vid_files):
-            stem = vpath.stem.lower()
-            split = "train" if stem.startswith("train_") else (
-                "val" if stem.startswith("val_") else (
-                    "test" if stem.startswith("test_") else (
-                        "test" if (idx_v % 7 == 0) else ("val" if (idx_v % 7 == 1) else "train")
-                    )
-                )
-            )
-            is_umn3 = "umn_3scenes" in stem
-            is_mall = "umn_mall" in stem
-            source_ds = "UMN_3Scenes" if is_umn3 else (
-                "UMN_Courtyard_Mall" if is_mall else ("Violent_Flows" if "violent_flows" in stem else "Custom")
-            )
-
-            cap = cv2.VideoCapture(str(vpath))
-            if not cap.isOpened():
+            loaded = np.load(out_npz, allow_pickle=True)["videos"].item()
+            if loaded:
+                all_caches[cls_name] = loaded
                 continue
-            fps = float(cap.get(cv2.CAP_PROP_FPS)) or 25.0
-            sampled_bgr: list[np.ndarray] = []
-            sampled_gray: list[np.ndarray] = []
-            offset = 0
-            # Cap non-UMN clips at 20 sampled frames (40 raw frames) so 238 Violent Flows clips process quickly
-            max_sampled = 400 if (is_umn3 or is_mall) else 20
-            while len(sampled_bgr) < max_sampled:
-                ret, frame = cap.read()
-                if not ret:
-                    break
-                if offset % frame_stride == 0:
-                    resized = cv2.resize(frame, (img_size, img_size), interpolation=cv2.INTER_AREA)
-                    sampled_bgr.append(resized)
-                    sampled_gray.append(cv2.cvtColor(resized, cv2.COLOR_BGR2GRAY))
-                offset += 1
-            cap.release()
 
-            if not sampled_bgr:
+        video_dir = raw_dir / cls_name / "videos"
+        video_files = (
+            sorted(
+                path for path in video_dir.glob("*")
+                if path.is_file() and path.suffix.lower() in {".avi", ".mp4", ".mov"}
+            )
+            if video_dir.exists()
+            else []
+        )
+
+        class_cache: dict[str, dict[str, Any]] = {}
+        for video_idx, video_path in enumerate(video_files):
+            split, is_umn3, is_mall, source_dataset = _infer_video_metadata(video_path, video_idx)
+            sampled = _sample_and_preprocess_video_frames(
+                video_path=video_path,
+                img_size=img_size,
+                frame_stride=frame_stride,
+                crop_top_banner_px=crop_top_banner_px,
+                is_umn3=is_umn3,
+                is_mall=is_mall,
+            )
+            if sampled is None:
                 continue
-            while len(sampled_bgr) < 16:
-                sampled_bgr.append(sampled_bgr[-1].copy())
-                sampled_gray.append(sampled_gray[-1].copy())
 
-            bgr_arr = np.stack(sampled_bgr, axis=0)
-            gray_arr = np.stack(sampled_gray, axis=0)
-            n_s = len(gray_arr)
-
-            flows = np.zeros((n_s, img_size, img_size, 2), dtype=np.float32)
-            for i in range(1, n_s):
-                flows[i] = compute_farneback_flow(gray_arr[i - 1], gray_arr[i])
-            if n_s > 1:
-                flows[0] = flows[1].copy()
-
+            fps, bgr_arr, gray_arr = sampled
+            flows, _ = compute_clip_flow_sequence(gray_arr, mode="dxdy")
             dmaps = infer_video_density_maps(
                 density_model, bgr_arr, out_size=(img_size, img_size), batch_size=32, device=device
             )
-            reg_g7 = extract_clip_region_features(flows, dmaps, grid_size=7, region_mode="grid")
-
+            stem = video_path.stem.lower()
             entry: dict[str, Any] = {
-                "filename": vpath.name,
+                "filename": video_path.name,
                 "video_id": stem,
                 "split": split,
-                "source_dataset": source_ds,
+                "source_dataset": source_dataset,
                 "severity_class": cls_name,
-                "severity_label": sev_label,
-                "binary_label": bin_label,
+                "severity_label": severity_label,
+                "binary_label": binary_label,
                 "fps": fps,
                 "flows": flows,
                 "density_maps": dmaps,
                 "bgr_frames": bgr_arr,
-                "reg_grid_7": reg_g7,
+                "reg_grid_7": extract_clip_region_features(flows, dmaps, grid_size=7, region_mode="grid"),
             }
             if is_umn3:
                 entry["reg_grid_5"] = extract_clip_region_features(flows, dmaps, grid_size=5, region_mode="grid")
                 entry["reg_grid_9"] = extract_clip_region_features(flows, dmaps, grid_size=9, region_mode="grid")
                 entry["reg_cluster_7"] = extract_clip_region_features(flows, dmaps, grid_size=7, region_mode="cluster")
 
-            cls_dict[stem] = entry
+            class_cache[stem] = entry
 
         out_npz.parent.mkdir(parents=True, exist_ok=True)
-        np.savez_compressed(out_npz, videos=np.array(cls_dict, dtype=object))
+        np.savez_compressed(out_npz, videos=np.array(class_cache, dtype=object))
         print(
-            f"[cache] Saved data/processed/{cls_name}/videos_features.npz: {len(cls_dict)} videos",
+            f"[cache] Saved data/processed/{cls_name}/videos_features.npz: {len(class_cache)} videos",
             flush=True,
         )
-        all_caches[cls_name] = cls_dict
+        all_caches[cls_name] = class_cache
 
     return all_caches
+
+
+def _assign_subclip_frame_labels(severity_idx: int, num_frames: int) -> list[int]:
+    """Assign binary frame labels for a severity segment (last third of moderate marks transition onset)."""
+    if severity_idx == 0:
+        return [0] * num_frames
+    if severity_idx == 1:
+        onset_offset = max(1, (2 * num_frames) // 3)
+        return [1 if frame_idx >= onset_offset else 0 for frame_idx in range(num_frames)]
+    return [1] * num_frames
+
+
+def _assemble_single_subclip(
+    spec: SubClipSpec,
+    severity_caches: dict[str, dict[str, dict[str, Any]]],
+    frame_stride: int,
+) -> dict[str, np.ndarray] | None:
+    """Concatenate normal/moderate/extreme segments belonging to one SubClipSpec."""
+    short_tag = spec.video_id.replace("umn_", "").replace("mall_", "")
+    prefix = "umn_3scenes" if "umn_s" in spec.video_id else "umn_mall"
+    match_token = f"_{prefix}_{short_tag}_"
+
+    flows_list: list[np.ndarray] = []
+    dmaps_list: list[np.ndarray] = []
+    bgr_list: list[np.ndarray] = []
+    grid7_list: list[np.ndarray] = []
+    grid5_list: list[np.ndarray] = []
+    grid9_list: list[np.ndarray] = []
+    cluster7_list: list[np.ndarray] = []
+    sampled_frame_indices: list[int] = []
+    sampled_labels: list[int] = []
+    abs_frame = spec.start_frame
+
+    for severity_idx, severity_name in enumerate(["normal", "moderate", "extreme"]):
+        matches = [entry for key, entry in sorted(severity_caches[severity_name].items()) if match_token in key]
+        for entry in matches:
+            num_clip_frames = len(entry["flows"])
+            flows_list.append(entry["flows"])
+            dmaps_list.append(entry["density_maps"])
+            bgr_list.append(entry["bgr_frames"])
+            grid7_list.append(entry["reg_grid_7"])
+            if "reg_grid_5" in entry:
+                grid5_list.append(entry["reg_grid_5"])
+                grid9_list.append(entry["reg_grid_9"])
+                cluster7_list.append(entry["reg_cluster_7"])
+
+            frame_labels = _assign_subclip_frame_labels(severity_idx, num_clip_frames)
+            sampled_labels.extend(frame_labels)
+            sampled_frame_indices.extend(range(abs_frame, abs_frame + num_clip_frames * frame_stride, frame_stride))
+            abs_frame += num_clip_frames * frame_stride
+
+    if not flows_list:
+        return None
+
+    positive_indices = [sampled_frame_indices[i] for i, lbl in enumerate(sampled_labels) if lbl == 1]
+    onset_frame = int(positive_indices[0]) if positive_indices else int(sampled_frame_indices[-1] + 1)
+
+    subclip_entry: dict[str, np.ndarray] = {
+        "video_id": np.array(spec.video_id),
+        "dataset_name": np.array(spec.dataset_name),
+        "scene_id": np.array(spec.scene_id),
+        "fps": np.array(spec.fps, dtype=np.float32),
+        "onset_frame": np.array(onset_frame, dtype=np.int64),
+        "frame_indices": np.array(sampled_frame_indices, dtype=np.int64),
+        "frame_labels": np.array(sampled_labels, dtype=np.int64),
+        "flows": np.concatenate(flows_list, axis=0),
+        "density_maps": np.concatenate(dmaps_list, axis=0),
+        "bgr_frames": np.concatenate(bgr_list, axis=0),
+        "reg_grid_7": np.concatenate(grid7_list, axis=0),
+    }
+    if grid5_list:
+        subclip_entry["reg_grid_5"] = np.concatenate(grid5_list, axis=0)
+        subclip_entry["reg_grid_9"] = np.concatenate(grid9_list, axis=0)
+        subclip_entry["reg_cluster_7"] = np.concatenate(cluster7_list, axis=0)
+    return subclip_entry
 
 
 def extract_and_cache_subclips(
@@ -235,87 +372,43 @@ def extract_and_cache_subclips(
     density_model: ScratchDensityRegressor,
     img_size: int = 84,
     frame_stride: int = 2,
+    crop_top_banner_px: int = 42,
     device: torch.device | None = None,
 ) -> dict[str, dict[str, np.ndarray]]:
     """Assemble sub-clip transition sequences directly from data/processed/{normal,moderate,extreme}/videos_features.npz."""
+    _ = cache_path  # Retained in public signature; caches live per severity class under proc_dir.
     proc_dir = raw_dir.parent / "processed"
-    sev_caches = extract_and_cache_severity_videos(
+    severity_caches = extract_and_cache_severity_videos(
         raw_dir=raw_dir,
         proc_dir=proc_dir,
         density_model=density_model,
         img_size=img_size,
         frame_stride=frame_stride,
+        crop_top_banner_px=crop_top_banner_px,
         device=device,
     )
 
     subclip_data: dict[str, dict[str, np.ndarray]] = {}
     for spec in specs:
-        short_tag = spec.video_id.replace("umn_", "").replace("mall_", "")
-        prefix = "umn_3scenes" if "umn_s" in spec.video_id else "umn_mall"
-        token = f"_{prefix}_{short_tag}_"
-
-        flows_list: list[np.ndarray] = []
-        dmaps_list: list[np.ndarray] = []
-        bgr_list: list[np.ndarray] = []
-        g7_list: list[np.ndarray] = []
-        g5_list: list[np.ndarray] = []
-        g9_list: list[np.ndarray] = []
-        cl_list: list[np.ndarray] = []
-        sampled_frame_indices: list[int] = []
-        sampled_labels: list[int] = []
-        abs_frame = spec.start_frame
-
-        for sev_idx, sev_name in enumerate(["normal", "moderate", "extreme"]):
-            matches = [v for k, v in sorted(sev_caches[sev_name].items()) if token in k]
-            for entry in matches:
-                n_cf = len(entry["flows"])
-                flows_list.append(entry["flows"])
-                dmaps_list.append(entry["density_maps"])
-                bgr_list.append(entry["bgr_frames"])
-                g7_list.append(entry["reg_grid_7"])
-                if "reg_grid_5" in entry:
-                    g5_list.append(entry["reg_grid_5"])
-                    g9_list.append(entry["reg_grid_9"])
-                    cl_list.append(entry["reg_cluster_7"])
-
-                for idx_f in range(n_cf):
-                    if sev_idx == 0:
-                        label = 0
-                    elif sev_idx == 1:
-                        label = 1 if idx_f >= max(1, (2 * n_cf) // 3) else 0
-                    else:
-                        label = 1
-                    sampled_frame_indices.append(abs_frame)
-                    sampled_labels.append(label)
-                    abs_frame += frame_stride
-
-        if not flows_list:
-            continue
-
-        pos_indices = [sampled_frame_indices[i] for i, lbl in enumerate(sampled_labels) if lbl == 1]
-        onset_f = int(pos_indices[0]) if pos_indices else int(sampled_frame_indices[-1] + 1)
-
-        sc_entry: dict[str, np.ndarray] = {
-            "video_id": np.array(spec.video_id),
-            "dataset_name": np.array(spec.dataset_name),
-            "scene_id": np.array(spec.scene_id),
-            "fps": np.array(spec.fps, dtype=np.float32),
-            "onset_frame": np.array(onset_f, dtype=np.int64),
-            "frame_indices": np.array(sampled_frame_indices, dtype=np.int64),
-            "frame_labels": np.array(sampled_labels, dtype=np.int64),
-            "flows": np.concatenate(flows_list, axis=0),
-            "density_maps": np.concatenate(dmaps_list, axis=0),
-            "bgr_frames": np.concatenate(bgr_list, axis=0),
-            "reg_grid_7": np.concatenate(g7_list, axis=0),
-        }
-        if g5_list:
-            sc_entry["reg_grid_5"] = np.concatenate(g5_list, axis=0)
-            sc_entry["reg_grid_9"] = np.concatenate(g9_list, axis=0)
-            sc_entry["reg_cluster_7"] = np.concatenate(cl_list, axis=0)
-
-        subclip_data[spec.video_id] = sc_entry
-
+        entry = _assemble_single_subclip(spec, severity_caches, frame_stride)
+        if entry is not None:
+            subclip_data[spec.video_id] = entry
     return subclip_data
+
+
+def _compute_weak_region_target(
+    region_features: np.ndarray,
+    is_abnormal: bool,
+    grid_size: int,
+    high_speed_value: float,
+    low_speed_value: float,
+) -> np.ndarray:
+    """Create weak per-region heatmap targets highlighting regions at or above median final-frame speed."""
+    if not is_abnormal:
+        return np.zeros((grid_size, grid_size), dtype=np.float32)
+    region_speeds = region_features[-1, :, :, 0]
+    median_speed = float(np.median(region_speeds))
+    return np.where(region_speeds >= median_speed, high_speed_value, low_speed_value).astype(np.float32)
 
 
 def build_clips_from_subclips(
@@ -330,16 +423,16 @@ def build_clips_from_subclips(
     """Slice cached sub-clips into T-frame clips and retrieve precomputed per-region features."""
     records: list[dict[str, Any]] = []
     cache_key = f"reg_{region_mode}_{grid_size}"
-    for vid in video_ids:
-        sc = subclip_data[vid]
-        flows_all = sc["flows"]
-        dmaps_all = sc["density_maps"]
-        f_indices = sc["frame_indices"]
-        f_labels = sc["frame_labels"]
-        n_s = len(flows_all)
+    for video_id in video_ids:
+        subclip = subclip_data[video_id]
+        flows_all = subclip["flows"]
+        dmaps_all = subclip["density_maps"]
+        frame_indices = subclip["frame_indices"]
+        frame_labels = subclip["frame_labels"]
+        num_frames = len(flows_all)
 
-        if cache_key in sc:
-            full_reg_feats = sc[cache_key]
+        if cache_key in subclip:
+            full_reg_feats = subclip[cache_key]
         else:
             full_reg_feats = extract_clip_region_features(
                 flows_all,
@@ -347,47 +440,44 @@ def build_clips_from_subclips(
                 grid_size=grid_size,
                 region_mode=region_mode,
             )
-        if flow_mode == "mag_sincos":
-            enc_flow_all = flow_to_mag_sincos(flows_all)  # (N_s, H, W, 3)
-        else:
-            enc_flow_all = flows_all.copy()
 
-        # Stack visual channels [flow_channels..., density_map] -> (N_s, C_in, H, W)
-        visual_all = np.concatenate([enc_flow_all, dmaps_all[..., None]], axis=-1).transpose(0, 3, 1, 2)
+        encoded_flows = flow_to_mag_sincos(flows_all) if flow_mode == "mag_sincos" else flows_all.copy()
+        # Stack flow and density as (N, C_in, H, W).
+        visual_all = np.concatenate([encoded_flows, dmaps_all[..., None]], axis=-1).transpose(0, 3, 1, 2)
 
-        for start in range(0, max(1, n_s - clip_len + 1), clip_step):
+        for start in range(0, max(1, num_frames - clip_len + 1), clip_step):
             end = start + clip_len
-            if end > n_s:
+            if end > num_frames:
                 break
-            clip_labels = f_labels[start:end]
-            # A clip is labelled abnormal (1) if the end/current frame or >= 25% of frames in window are abnormal
-            clip_y = int(clip_labels[-1] == 1 or np.mean(clip_labels) >= 0.25)
-            end_frame_idx = int(f_indices[end - 1])
+            clip_labels = frame_labels[start:end]
+            # Mark abnormal if the final frame or at least 25% of the clip is abnormal.
+            clip_label = int(clip_labels[-1] == 1 or np.mean(clip_labels) >= 0.25)
+            end_frame_idx = int(frame_indices[end - 1])
 
-            reg_f = full_reg_feats[start:end]  # (T, G, G, 12)
-            # Weak regional pseudo-target for heatmap head: in abnormal clips, highlight regions with above-median speed
-            if clip_y == 1:
-                reg_speed = reg_f[-1, :, :, 0]
-                med_spd = float(np.median(reg_speed))
-                reg_target = np.where(reg_speed >= med_spd, 1.0, 0.25).astype(np.float32)
-            else:
-                reg_target = np.zeros((grid_size, grid_size), dtype=np.float32)
+            clip_reg_feats = full_reg_feats[start:end]
+            region_target = _compute_weak_region_target(
+                clip_reg_feats,
+                is_abnormal=(clip_label == 1),
+                grid_size=grid_size,
+                high_speed_value=1.0,
+                low_speed_value=0.25,
+            )
 
             records.append(
                 {
-                    "video_id": vid,
-                    "scene_id": str(sc["scene_id"]),
-                    "dataset_name": str(sc["dataset_name"]),
-                    "fps": float(sc["fps"]),
-                    "onset_frame": int(sc["onset_frame"]),
+                    "video_id": video_id,
+                    "scene_id": str(subclip["scene_id"]),
+                    "dataset_name": str(subclip["dataset_name"]),
+                    "fps": float(subclip["fps"]),
+                    "onset_frame": int(subclip["onset_frame"]),
                     "end_frame_idx": end_frame_idx,
-                    "label": clip_y,
+                    "label": clip_label,
                     "visual": visual_all[start:end].astype(np.float32),
                     "raw_flows": flows_all[start:end].astype(np.float32),
                     "density_maps": dmaps_all[start:end].astype(np.float32),
-                    "region_features": reg_f.astype(np.float32),
-                    "region_target": reg_target,
-                    "end_bgr_frame": sc["bgr_frames"][end - 1],
+                    "region_features": clip_reg_feats.astype(np.float32),
+                    "region_target": region_target,
+                    "end_bgr_frame": subclip["bgr_frames"][end - 1],
                 }
             )
     return records
@@ -417,6 +507,43 @@ class CrowdClipDataset(Dataset):
     def __len__(self) -> int:
         return len(self.records)
 
+    def _apply_augmentations(
+        self,
+        visual: np.ndarray,
+        reg_feats: np.ndarray,
+        reg_target: np.ndarray,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Apply flow-consistent horizontal flip, magnitude jitter, and adjacent-frame swap."""
+        if self.rng.random() < 0.5:
+            visual = np.flip(visual, axis=-1).copy()
+            # Negate horizontal flow: cos(theta) in 4-channel input, dx in 3-channel input.
+            if visual.shape[1] == 4:
+                visual[:, 2, :, :] = -visual[:, 2, :, :]
+            elif visual.shape[1] == 3:
+                visual[:, 0, :, :] = -visual[:, 0, :, :]
+            reg_feats = np.flip(reg_feats, axis=2).copy()
+            # Reflect direction across the vertical axis.
+            theta = reg_feats[..., 1]
+            reflected = np.arctan2(np.sin(theta), -np.cos(theta))
+            reg_feats[..., 1] = np.where(reg_feats[..., 0] > 1e-6, reflected, 0.0)
+            reg_target = np.flip(reg_target, axis=1).copy()
+
+        if self.rng.random() < 0.5:
+            scale = float(self.rng.uniform(0.9, 1.1))
+            if visual.shape[1] == 4:
+                # Scale magnitude and density, preserving the unit sin/cos channels.
+                visual[:, 0, :, :] = visual[:, 0, :, :] * scale
+                visual[:, 3, :, :] = visual[:, 3, :, :] * scale
+            else:
+                visual = visual * scale
+
+        if self.rng.random() < 0.3 and len(visual) >= 4:
+            swap_idx = int(self.rng.integers(1, len(visual) - 1))
+            visual[[swap_idx, swap_idx - 1]] = visual[[swap_idx - 1, swap_idx]]
+            reg_feats[[swap_idx, swap_idx - 1]] = reg_feats[[swap_idx - 1, swap_idx]]
+
+        return visual, reg_feats, reg_target
+
     def __getitem__(self, idx: int) -> dict[str, Any]:
         rec = self.records[idx]
         visual = rec["visual"].copy()  # (T, C, H, W)
@@ -425,35 +552,12 @@ class CrowdClipDataset(Dataset):
         label = int(self.label_override[idx]) if self.label_override is not None else int(rec["label"])
 
         if self.augment:
-            # 1. Horizontal flip with exact optical flow direction correction
-            if self.rng.random() < 0.5:
-                visual = np.flip(visual, axis=-1).copy()
-                # If mag_sincos (4 channels: mag, sin, cos, density), cos_theta is channel 2 -> negate cos_theta
-                if visual.shape[1] == 4:
-                    visual[:, 2, :, :] = -visual[:, 2, :, :]
-                elif visual.shape[1] == 3:
-                    visual[:, 0, :, :] = -visual[:, 0, :, :]
-                reg_feats = np.flip(reg_feats, axis=2).copy()
-                # Reflect direction angle theta -> pi - theta (wrapped to [-pi, pi])
-                theta = reg_feats[..., 1]
-                reg_feats[..., 1] = np.arctan2(np.sin(theta), -np.cos(theta))
-                reg_target = np.flip(reg_target, axis=1).copy()
-
-            # 2. Mild brightness / magnitude scaling jitter
-            if self.rng.random() < 0.5:
-                scale = float(self.rng.uniform(0.9, 1.1))
-                visual = visual * scale
-
-            # 3. Temporal frame jitter (swap one adjacent frame pair)
-            if self.rng.random() < 0.3 and len(visual) >= 4:
-                t_swap = int(self.rng.integers(1, len(visual) - 1))
-                visual[[t_swap, t_swap - 1]] = visual[[t_swap - 1, t_swap]]
-                reg_feats[[t_swap, t_swap - 1]] = reg_feats[[t_swap - 1, t_swap]]
+            visual, reg_feats, reg_target = self._apply_augmentations(visual, reg_feats, reg_target)
 
         norm_feats = self.normalizer.transform_array(reg_feats)
         if self.feature_mode == "global_baseline":
             norm_feats = to_global_baseline_features(norm_feats)
-            # Also replace spatial HxW visual maps with per-frame whole-scene averages
+            # Replace spatial maps with scene averages for the global baseline.
             vis_mean = np.mean(visual, axis=(-2, -1), keepdims=True)
             visual = np.broadcast_to(vis_mean, visual.shape).copy()
         if self.drop_features:
@@ -482,6 +586,7 @@ def extract_and_cache_severity_folders(
     device: torch.device | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
     """Build 3-class train/val/test clip records from data/processed/{normal,moderate,extreme}/videos_features.npz."""
+    _ = cache_path  # Retained in public signature; caches live per severity class under proc_dir.
     proc_dir = raw_dir.parent / "processed"
     sev_caches = extract_and_cache_severity_videos(
         raw_dir=raw_dir,
@@ -503,13 +608,13 @@ def extract_and_cache_severity_folders(
             visual = np.concatenate([enc_flow, dmaps[..., None]], axis=-1).transpose(0, 3, 1, 2)
 
             label_3c = int(entry["severity_label"])
-            if label_3c > 0:
-                reg_speed = reg_f[-1, :, :, 0]
-                med_spd = float(np.median(reg_speed))
-                peak = 1.0 if label_3c == 2 else 0.65
-                reg_target = np.where(reg_speed >= med_spd, peak, 0.2).astype(np.float32)
-            else:
-                reg_target = np.zeros((grid_size, grid_size), dtype=np.float32)
+            reg_target = _compute_weak_region_target(
+                reg_f,
+                is_abnormal=(label_3c > 0),
+                grid_size=grid_size,
+                high_speed_value=1.0 if label_3c == 2 else 0.65,
+                low_speed_value=0.2,
+            )
 
             splits[str(entry["split"])].append(
                 {

@@ -139,37 +139,39 @@ class HybridStampedeModel(nn.Module):
               'cluster_attn_map': (B, T, G*G, G*G) soft dynamic clustering correlation map (if requested)
         """
         tokens = self.cnn_stem(visual_inputs)  # (B, T, G, G, D)
-        tokens, cluster_map = self.vit(tokens, return_clustering_maps=return_clustering_maps)  # (B, T, G, G, D)
+        tokens, cluster_map = self.vit(tokens, return_clustering_maps=return_clustering_maps)
 
         if self.use_feature_branch:
-            feat_emb = self.feature_mlp(region_features)  # (B, T, G, G, D)
+            feature_embeddings = self.feature_mlp(region_features)  # (B, T, G, G, D)
             if self.fusion_mode == "concat":
-                tokens = self.fusion_proj(torch.cat([tokens, feat_emb], dim=-1))
+                tokens = self.fusion_proj(torch.cat([tokens, feature_embeddings], dim=-1))
             else:
-                b, t, g1, g2, d = tokens.shape
-                q = tokens.reshape(b * t, g1 * g2, d)
-                kv = feat_emb.reshape(b * t, g1 * g2, d)
-                attn_out, _ = self.cross_attn(q, kv, kv, need_weights=False)
-                tokens = self.fusion_norm(q + attn_out).reshape(b, t, g1, g2, d)
+                batch_size, num_frames, grid_rows, grid_cols, embed_dim = tokens.shape
+                query_tokens = tokens.reshape(batch_size * num_frames, grid_rows * grid_cols, embed_dim)
+                feature_kv = feature_embeddings.reshape(batch_size * num_frames, grid_rows * grid_cols, embed_dim)
+                attn_out, _ = self.cross_attn(query_tokens, feature_kv, feature_kv, need_weights=False)
+                tokens = self.fusion_norm(query_tokens + attn_out).reshape(
+                    batch_size, num_frames, grid_rows, grid_cols, embed_dim
+                )
 
-        agg_regions = self.temporal(tokens)  # (B, G, G, D)
+        aggregated_regions = self.temporal(tokens)  # (B, G, G, D)
 
-        region_logits = self.region_head(agg_regions).squeeze(-1)  # (B, G, G)
+        region_logits = self.region_head(aggregated_regions).squeeze(-1)  # (B, G, G)
         region_probs = torch.sigmoid(region_logits)
 
-        b, g1, g2, d = agg_regions.shape
-        flat_regions = agg_regions.reshape(b, g1 * g2, d)
-        mean_pool = flat_regions.mean(dim=1)
-        max_pool = flat_regions.max(dim=1).values
-        clip_repr = torch.cat([mean_pool, max_pool], dim=-1)
-        clip_logits = self.clip_head(clip_repr)
+        batch_size, grid_rows, grid_cols, embed_dim = aggregated_regions.shape
+        flattened_regions = aggregated_regions.reshape(batch_size, grid_rows * grid_cols, embed_dim)
+        mean_pool = flattened_regions.mean(dim=1)
+        max_pool = flattened_regions.max(dim=1).values
+        clip_representation = torch.cat([mean_pool, max_pool], dim=-1)
+        clip_logits = self.clip_head(clip_representation)
 
-        out = {
+        outputs = {
             "clip_logits": clip_logits,
             "region_logits": region_logits,
             "region_probs": region_probs,
         }
         if cluster_map is not None:
-            out["cluster_attn_map"] = cluster_map
-        return out
+            outputs["cluster_attn_map"] = cluster_map
+        return outputs
 

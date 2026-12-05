@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 
 
 class DropPath(nn.Module):
@@ -69,27 +70,34 @@ class FactorizedSpaceTimeBlock(nn.Module):
 
     def forward(self, x: torch.Tensor, return_attn_weights: bool = False) -> tuple[torch.Tensor, torch.Tensor | None]:
         """Apply factorized spatial (dynamic regional clustering) then temporal attention on (B, T, N, D)."""
-        b, t, n, d = x.shape
+        batch_size, num_frames, num_regions, embed_dim = x.shape
 
-        # 1. Spatial self-attention: dynamic soft clustering across N = G*G regions per frame
-        xs = x.reshape(b * t, n, d)
-        xs_norm = self.norm_spatial(xs)
-        xs_attn, spatial_weights = self.attn_spatial(
-            xs_norm, xs_norm, xs_norm, need_weights=return_attn_weights, average_attn_weights=True
+        # Spatial self-attention: soft dynamic clustering across N = G*G regions per frame.
+        spatial_tokens = x.reshape(batch_size * num_frames, num_regions, embed_dim)
+        spatial_norm = self.norm_spatial(spatial_tokens)
+        spatial_attn, spatial_weights = self.attn_spatial(
+            spatial_norm,
+            spatial_norm,
+            spatial_norm,
+            need_weights=return_attn_weights,
+            average_attn_weights=True,
         )
-        x = x + self.drop_path(xs_attn.reshape(b, t, n, d))
+        x = x + self.drop_path(spatial_attn.reshape(batch_size, num_frames, num_regions, embed_dim))
 
-        # 2. Temporal self-attention across T frames per region
-        xt = x.permute(0, 2, 1, 3).reshape(b * n, t, d)
-        xt_norm = self.norm_temporal(xt)
-        xt_attn, _ = self.attn_temporal(xt_norm, xt_norm, xt_norm, need_weights=False)
-        xt_out = xt_attn.reshape(b, n, t, d).permute(0, 2, 1, 3)
-        x = x + self.drop_path(xt_out)
+        # Temporal self-attention across T frames independently per region.
+        temporal_tokens = x.permute(0, 2, 1, 3).reshape(batch_size * num_regions, num_frames, embed_dim)
+        temporal_norm = self.norm_temporal(temporal_tokens)
+        temporal_attn, _ = self.attn_temporal(temporal_norm, temporal_norm, temporal_norm, need_weights=False)
+        temporal_out = temporal_attn.reshape(batch_size, num_regions, num_frames, embed_dim).permute(0, 2, 1, 3)
+        x = x + self.drop_path(temporal_out)
 
-        # 3. Feed-forward network
         x = x + self.drop_path(self.mlp(self.norm_mlp(x)))
 
-        cluster_attn_map = spatial_weights.reshape(b, t, n, n) if return_attn_weights and spatial_weights is not None else None
+        cluster_attn_map = (
+            spatial_weights.reshape(batch_size, num_frames, num_regions, num_regions)
+            if return_attn_weights and spatial_weights is not None
+            else None
+        )
         return x, cluster_attn_map
 
 
@@ -119,7 +127,7 @@ class FactorizedSpaceTimeViT(nn.Module):
         self.temporal_pos_embed = nn.Parameter(torch.zeros(1, max_frames, 1, dim))
         self.pos_drop = nn.Dropout(p=dropout)
 
-        dpr = [x.item() for x in torch.linspace(0, drop_path_rate, max(depth, 1))]
+        drop_path_rates = [rate.item() for rate in torch.linspace(0, drop_path_rate, max(depth, 1))]
         self.blocks = nn.ModuleList(
             [
                 FactorizedSpaceTimeBlock(
@@ -127,9 +135,9 @@ class FactorizedSpaceTimeViT(nn.Module):
                     num_heads=num_heads,
                     mlp_ratio=mlp_ratio,
                     dropout=dropout,
-                    drop_path=dpr[i],
+                    drop_path=drop_path_rates[layer_idx],
                 )
-                for i in range(depth)
+                for layer_idx in range(depth)
             ]
         )
         self.norm = nn.LayerNorm(dim)
@@ -138,31 +146,49 @@ class FactorizedSpaceTimeViT(nn.Module):
     def _init_weights(self) -> None:
         nn.init.trunc_normal_(self.spatial_pos_embed, std=0.02)
         nn.init.trunc_normal_(self.temporal_pos_embed, std=0.02)
-        for m in self.modules():
-            if isinstance(m, nn.Linear):
-                nn.init.trunc_normal_(m.weight, std=0.02)
-                if m.bias is not None:
-                    nn.init.zeros_(m.bias)
-            elif isinstance(m, nn.LayerNorm):
-                nn.init.ones_(m.weight)
-                nn.init.zeros_(m.bias)
+        for module in self.modules():
+            if isinstance(module, nn.Linear):
+                nn.init.trunc_normal_(module.weight, std=0.02)
+                if module.bias is not None:
+                    nn.init.zeros_(module.bias)
+            elif isinstance(module, nn.LayerNorm):
+                nn.init.ones_(module.weight)
+                nn.init.zeros_(module.bias)
+
+    def _get_temporal_pos_embed(self, num_frames: int) -> torch.Tensor:
+        max_cached_frames = self.temporal_pos_embed.shape[1]
+        if num_frames <= max_cached_frames:
+            return self.temporal_pos_embed[:, :num_frames, :, :]
+        # Interpolate learned temporal embeddings when a clip exceeds max_frames.
+        return (
+            F.interpolate(
+                self.temporal_pos_embed.squeeze(2).permute(0, 2, 1),
+                size=num_frames,
+                mode="linear",
+                align_corners=False,
+            )
+            .permute(0, 2, 1)
+            .unsqueeze(2)
+        )
 
     def forward(self, tokens: torch.Tensor, return_clustering_maps: bool = False) -> tuple[torch.Tensor, torch.Tensor | None]:
         """Process region tokens of shape (B, T, G, G, D) -> (B, T, G, G, D) with soft clustering."""
-        b, t, g1, g2, d = tokens.shape
-        x = tokens.reshape(b, t, g1 * g2, d)
+        batch_size, num_frames, grid_rows, grid_cols, embed_dim = tokens.shape
+        x = tokens.reshape(batch_size, num_frames, grid_rows * grid_cols, embed_dim)
         if not self.enabled:
-            return self.norm(x).reshape(b, t, g1, g2, d), None
+            return self.norm(x).reshape(batch_size, num_frames, grid_rows, grid_cols, embed_dim), None
 
-        t_pos = self.temporal_pos_embed[:, :t, :, :]
-        x = self.pos_drop(x + self.spatial_pos_embed + t_pos)
+        temporal_pos = self._get_temporal_pos_embed(num_frames)
+        x = self.pos_drop(x + self.spatial_pos_embed + temporal_pos)
+
         last_cluster_map = None
-        for i, blk in enumerate(self.blocks):
-            need_map = return_clustering_maps and (i == len(self.blocks) - 1)
-            x, cluster_map = blk(x, return_attn_weights=need_map)
+        last_block_idx = len(self.blocks) - 1
+        for block_idx, block in enumerate(self.blocks):
+            collect_map = return_clustering_maps and (block_idx == last_block_idx)
+            x, cluster_map = block(x, return_attn_weights=collect_map)
             if cluster_map is not None:
                 last_cluster_map = cluster_map
 
         x = self.norm(x)
-        return x.reshape(b, t, g1, g2, d), last_cluster_map
+        return x.reshape(batch_size, num_frames, grid_rows, grid_cols, embed_dim), last_cluster_map
 

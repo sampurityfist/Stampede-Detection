@@ -47,14 +47,11 @@ def compute_mean_speed_and_direction(flow_patch: np.ndarray, eps: float = 1e-6) 
     """Compute mean speed, circular-mean dominant direction in [-pi, pi], and mean velocity vector [vx, vy]."""
     vx = flow_patch[..., 0].astype(np.float64)
     vy = flow_patch[..., 1].astype(np.float64)
-    mag = np.sqrt(vx * vx + vy * vy)
-    mean_speed = float(np.mean(mag))
+    speed_map = np.sqrt(vx * vx + vy * vy)
+    mean_speed = float(np.mean(speed_map))
     mean_vx = float(np.mean(vx))
     mean_vy = float(np.mean(vy))
-    if abs(mean_vx) < eps and abs(mean_vy) < eps:
-        direction = 0.0
-    else:
-        direction = float(np.arctan2(mean_vy, mean_vx))
+    direction = 0.0 if (abs(mean_vx) < eps and abs(mean_vy) < eps) else float(np.arctan2(mean_vy, mean_vx))
     return mean_speed, direction, np.array([mean_vx, mean_vy], dtype=np.float64)
 
 
@@ -62,7 +59,7 @@ def compute_flow_divergence(flow_dxdy: np.ndarray) -> np.ndarray:
     """Compute pixel-wise 2D divergence dv_x/dx + dv_y/dy for an (H, W, 2) flow field."""
     vx = flow_dxdy[..., 0].astype(np.float64)
     vy = flow_dxdy[..., 1].astype(np.float64)
-    # np.gradient along axis=1 is d/dx, along axis=0 is d/dy
+    # In image coordinates (H, W), axis=1 is x and axis=0 is y.
     dvx_dx = np.gradient(vx, axis=1)
     dvy_dy = np.gradient(vy, axis=0)
     return (dvx_dx + dvy_dy).astype(np.float32)
@@ -77,19 +74,20 @@ def compute_direction_entropy(
     """Compute Shannon entropy H (in bits) of motion directions in [-pi, pi] over a region."""
     vx = flow_patch[..., 0].reshape(-1).astype(np.float64)
     vy = flow_patch[..., 1].reshape(-1).astype(np.float64)
-    mag = np.hypot(vx, vy)
-    active = mag >= min_speed
-    if not np.any(active):
+    speeds = np.hypot(vx, vy)
+    moving_mask = speeds >= min_speed
+    if not np.any(moving_mask):
         return 0.0
-    angles = np.arctan2(vy[active], vx[active])
-    hist, _ = np.histogram(angles, bins=num_bins, range=(-np.pi, np.pi))
-    total = float(np.sum(hist))
-    if total <= 0.0:
+
+    angles = np.arctan2(vy[moving_mask], vx[moving_mask])
+    angle_hist, _ = np.histogram(angles, bins=num_bins, range=(-np.pi, np.pi))
+    total_samples = float(np.sum(angle_hist))
+    if total_samples <= 0.0:
         return 0.0
-    probs = hist.astype(np.float64) / total
-    nonzero = probs > 0.0
-    entropy = -float(np.sum(probs[nonzero] * np.log2(probs[nonzero] + eps)))
-    return entropy
+
+    probs = angle_hist.astype(np.float64) / total_samples
+    nonzero_mask = probs > 0.0
+    return -float(np.sum(probs[nonzero_mask] * np.log2(probs[nonzero_mask] + eps)))
 
 
 def compute_region_density(density_patch: np.ndarray) -> float:
@@ -107,8 +105,8 @@ def compute_crowd_pressure_proxy(density_rho: float, flow_patch: np.ndarray) -> 
     """
     vx = flow_patch[..., 0].astype(np.float64)
     vy = flow_patch[..., 1].astype(np.float64)
-    vel_var = float(np.var(vx) + np.var(vy))
-    return float(density_rho * vel_var)
+    velocity_variance = float(np.var(vx) + np.var(vy))
+    return float(density_rho * velocity_variance)
 
 
 def compute_neighbor_interactions(
@@ -129,35 +127,68 @@ def compute_neighbor_interactions(
         r_app_grid: Shape (G, G) mean approach rate (positive when regions approach each other).
         v_rel_grid: Shape (G, G) mean relative velocity magnitude.
     """
-    g = mean_vel_grid.shape[0]
-    r_app_grid = np.zeros((g, g), dtype=np.float32)
-    v_rel_grid = np.zeros((g, g), dtype=np.float32)
+    grid_size = mean_vel_grid.shape[0]
+    r_app_grid = np.zeros((grid_size, grid_size), dtype=np.float32)
+    v_rel_grid = np.zeros((grid_size, grid_size), dtype=np.float32)
 
-    for r in range(g):
-        for c in range(g):
-            nbrs = neighbors[(r, c)]
-            if not nbrs:
+    for row_idx in range(grid_size):
+        for col_idx in range(grid_size):
+            cell_neighbors = neighbors[(row_idx, col_idx)]
+            if not cell_neighbors:
                 continue
-            va = mean_vel_grid[r, c]
-            ca_prev = prev_centroids[r, c]
-            ca_curr = curr_centroids[r, c]
-            r_apps: list[float] = []
-            v_rels: list[float] = []
-            for nr, nc in nbrs:
-                vb = mean_vel_grid[nr, nc]
-                cb_prev = prev_centroids[nr, nc]
-                cb_curr = curr_centroids[nr, nc]
 
-                v_rel = float(np.linalg.norm(va - vb))
-                d_prev = float(np.linalg.norm(ca_prev - cb_prev))
-                d_curr = float(np.linalg.norm(ca_curr - cb_curr))
-                # R_app = -dD_ab/dt = D_ab(t-1) - D_ab(t)
-                r_app = d_prev - d_curr
-                v_rels.append(v_rel)
-                r_apps.append(r_app)
-            r_app_grid[r, c] = float(np.mean(r_apps))
-            v_rel_grid[r, c] = float(np.mean(v_rels))
+            vel_a = mean_vel_grid[row_idx, col_idx]
+            prev_pos_a = prev_centroids[row_idx, col_idx]
+            curr_pos_a = curr_centroids[row_idx, col_idx]
+
+            approach_rates: list[float] = []
+            relative_speeds: list[float] = []
+            for neighbor_row, neighbor_col in cell_neighbors:
+                vel_b = mean_vel_grid[neighbor_row, neighbor_col]
+                prev_pos_b = prev_centroids[neighbor_row, neighbor_col]
+                curr_pos_b = curr_centroids[neighbor_row, neighbor_col]
+
+                rel_speed = float(np.linalg.norm(vel_a - vel_b))
+                prev_dist = float(np.linalg.norm(prev_pos_a - prev_pos_b))
+                curr_dist = float(np.linalg.norm(curr_pos_a - curr_pos_b))
+                # Positive approach rate means neighboring crowd regions moved closer together.
+                approach_rates.append(prev_dist - curr_dist)
+                relative_speeds.append(rel_speed)
+
+            r_app_grid[row_idx, col_idx] = float(np.mean(approach_rates))
+            v_rel_grid[row_idx, col_idx] = float(np.mean(relative_speeds))
     return r_app_grid, v_rel_grid
+
+
+def _extract_region_patches(
+    flow_frame: np.ndarray,
+    density_frame: np.ndarray,
+    divergence_frame: np.ndarray,
+    label_map: np.ndarray | None,
+    grid_slices: list[list[tuple[slice, slice]]],
+    row_idx: int,
+    col_idx: int,
+    grid_size: int,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Select pixels for region (row_idx, col_idx), falling back to the regular grid cell if a cluster is empty."""
+    if label_map is not None:
+        cluster_mask = label_map == (row_idx * grid_size + col_idx)
+        if np.any(cluster_mask):
+            return flow_frame[cluster_mask], density_frame[cluster_mask], divergence_frame[cluster_mask]
+
+    row_slice, col_slice = grid_slices[row_idx][col_idx]
+    return (
+        flow_frame[row_slice, col_slice],
+        density_frame[row_slice, col_slice],
+        divergence_frame[row_slice, col_slice],
+    )
+
+
+def _compute_temporal_differences(series: np.ndarray) -> np.ndarray:
+    """Compute first-order backward difference along time axis 0, with zero at t=0."""
+    diff = np.zeros_like(series)
+    diff[1:] = series[1:] - series[:-1]
+    return diff
 
 
 def extract_clip_region_features(
@@ -181,118 +212,97 @@ def extract_clip_region_features(
     """
     if density_maps.ndim == 4:
         density_maps = density_maps[..., 0]
-    t_len, h, w, _ = raw_flows.shape
-    g = grid_size
+    num_frames, height, width, _ = raw_flows.shape
 
-    slices = get_grid_slices(h, w, g)
-    neighbors = get_grid_neighbors(g)
-    base_centroids_yx = get_grid_centroids(h, w, g)
-    # Convert (y, x) in [0, 1] to pixel (x, y) coordinates
+    grid_slices = get_grid_slices(height, width, grid_size)
+    neighbors = get_grid_neighbors(grid_size)
+    base_centroids_yx = get_grid_centroids(height, width, grid_size)
+    # Convert normalized (y, x) centroids into pixel (x, y) coordinates.
     base_centroids_xy = np.stack(
-        [base_centroids_yx[..., 1] * w, base_centroids_yx[..., 0] * h],
+        [base_centroids_yx[..., 1] * width, base_centroids_yx[..., 0] * height],
         axis=-1,
     ).astype(np.float64)
 
-    speed_seq = np.zeros((t_len, g, g), dtype=np.float32)
-    dir_seq = np.zeros((t_len, g, g), dtype=np.float32)
-    rho_seq = np.zeros((t_len, g, g), dtype=np.float32)
-    div_seq = np.zeros((t_len, g, g), dtype=np.float32)
-    ent_seq = np.zeros((t_len, g, g), dtype=np.float32)
-    press_seq = np.zeros((t_len, g, g), dtype=np.float32)
-    vel_seq = np.zeros((t_len, g, g, 2), dtype=np.float64)
-    centroid_seq = np.zeros((t_len, g, g, 2), dtype=np.float64)
+    speed_seq = np.zeros((num_frames, grid_size, grid_size), dtype=np.float32)
+    direction_seq = np.zeros((num_frames, grid_size, grid_size), dtype=np.float32)
+    density_seq = np.zeros((num_frames, grid_size, grid_size), dtype=np.float32)
+    divergence_seq = np.zeros((num_frames, grid_size, grid_size), dtype=np.float32)
+    entropy_seq = np.zeros((num_frames, grid_size, grid_size), dtype=np.float32)
+    pressure_seq = np.zeros((num_frames, grid_size, grid_size), dtype=np.float32)
+    mean_vel_seq = np.zeros((num_frames, grid_size, grid_size, 2), dtype=np.float64)
+    centroid_seq = np.zeros((num_frames, grid_size, grid_size, 2), dtype=np.float64)
 
-    for t in range(t_len):
-        flow_t = raw_flows[t]
-        dens_t = density_maps[t]
-        div_full = compute_flow_divergence(flow_t)
+    for frame_idx in range(num_frames):
+        flow_frame = raw_flows[frame_idx]
+        density_frame = density_maps[frame_idx]
+        divergence_frame = compute_flow_divergence(flow_frame)
+        label_map = (
+            cluster_position_velocity_regions(flow_frame, grid_size=grid_size)
+            if region_mode == "cluster"
+            else None
+        )
 
-        if region_mode == "cluster":
-            label_map = cluster_position_velocity_regions(flow_t, grid_size=g)
-        else:
-            label_map = None
+        for row_idx in range(grid_size):
+            for col_idx in range(grid_size):
+                flow_patch, density_patch, div_patch = _extract_region_patches(
+                    flow_frame,
+                    density_frame,
+                    divergence_frame,
+                    label_map,
+                    grid_slices,
+                    row_idx,
+                    col_idx,
+                    grid_size,
+                )
+                speed, direction, mean_vel = compute_mean_speed_and_direction(flow_patch)
+                density = compute_region_density(density_patch)
 
-        for r in range(g):
-            for c in range(g):
-                if label_map is not None:
-                    cid = r * g + c
-                    mask = label_map == cid
-                    if not np.any(mask):
-                        ys, xs = slices[r][c]
-                        f_patch = flow_t[ys, xs]
-                        d_patch = dens_t[ys, xs]
-                        div_patch = div_full[ys, xs]
-                    else:
-                        f_patch = flow_t[mask]
-                        d_patch = dens_t[mask]
-                        div_patch = div_full[mask]
-                else:
-                    ys, xs = slices[r][c]
-                    f_patch = flow_t[ys, xs]
-                    d_patch = dens_t[ys, xs]
-                    div_patch = div_full[ys, xs]
+                speed_seq[frame_idx, row_idx, col_idx] = speed
+                direction_seq[frame_idx, row_idx, col_idx] = direction
+                density_seq[frame_idx, row_idx, col_idx] = density
+                divergence_seq[frame_idx, row_idx, col_idx] = float(np.mean(div_patch))
+                entropy_seq[frame_idx, row_idx, col_idx] = compute_direction_entropy(
+                    flow_patch, num_bins=num_entropy_bins
+                )
+                pressure_seq[frame_idx, row_idx, col_idx] = compute_crowd_pressure_proxy(density, flow_patch)
+                mean_vel_seq[frame_idx, row_idx, col_idx] = mean_vel
+                # Advect each region's reference position by its instantaneous mean velocity.
+                centroid_seq[frame_idx, row_idx, col_idx] = base_centroids_xy[row_idx, col_idx] + mean_vel
 
-                spd, direction, mean_vel = compute_mean_speed_and_direction(f_patch)
-                rho = compute_region_density(d_patch)
-                div_val = float(np.mean(div_patch))
-                ent_val = compute_direction_entropy(f_patch, num_bins=num_entropy_bins)
-                press_val = compute_crowd_pressure_proxy(rho, f_patch)
+    acceleration_seq = _compute_temporal_differences(speed_seq)
+    delta_acceleration = _compute_temporal_differences(acceleration_seq)
+    delta_density = _compute_temporal_differences(density_seq)
+    delta_entropy = _compute_temporal_differences(entropy_seq)
+    delta_pressure = _compute_temporal_differences(pressure_seq)
 
-                speed_seq[t, r, c] = spd
-                dir_seq[t, r, c] = direction
-                rho_seq[t, r, c] = rho
-                div_seq[t, r, c] = div_val
-                ent_seq[t, r, c] = ent_val
-                press_seq[t, r, c] = press_val
-                vel_seq[t, r, c] = mean_vel
-                # Dynamic region position P_a(t) displaced by instantaneous velocity
-                centroid_seq[t, r, c] = base_centroids_xy[r, c] + mean_vel
-
-    # Acceleration a_t = speed_t - speed_{t-1}
-    acc_seq = np.zeros_like(speed_seq)
-    acc_seq[1:] = speed_seq[1:] - speed_seq[:-1]
-
-    # Temporal differences: delta_a, delta_rho, delta_H, delta_P
-    delta_a = np.zeros_like(acc_seq)
-    delta_a[1:] = acc_seq[1:] - acc_seq[:-1]
-
-    delta_rho = np.zeros_like(rho_seq)
-    delta_rho[1:] = rho_seq[1:] - rho_seq[:-1]
-
-    delta_h = np.zeros_like(ent_seq)
-    delta_h[1:] = ent_seq[1:] - ent_seq[:-1]
-
-    delta_p = np.zeros_like(press_seq)
-    delta_p[1:] = press_seq[1:] - press_seq[:-1]
-
-    # Neighbor interactions R_app and V_rel
     r_app_seq = np.zeros_like(speed_seq)
     v_rel_seq = np.zeros_like(speed_seq)
-    for t in range(t_len):
-        prev_c = centroid_seq[t - 1] if t > 0 else base_centroids_xy
-        curr_c = centroid_seq[t]
-        r_app_t, v_rel_t = compute_neighbor_interactions(vel_seq[t], prev_c, curr_c, neighbors)
-        r_app_seq[t] = r_app_t
-        v_rel_seq[t] = v_rel_t
+    for frame_idx in range(num_frames):
+        prev_centroids = centroid_seq[frame_idx - 1] if frame_idx > 0 else base_centroids_xy
+        curr_centroids = centroid_seq[frame_idx]
+        r_app_frame, v_rel_frame = compute_neighbor_interactions(
+            mean_vel_seq[frame_idx], prev_centroids, curr_centroids, neighbors
+        )
+        r_app_seq[frame_idx] = r_app_frame
+        v_rel_seq[frame_idx] = v_rel_frame
 
-    features = np.stack(
+    return np.stack(
         [
             speed_seq,
-            dir_seq,
-            acc_seq,
-            rho_seq,
-            div_seq,
-            ent_seq,
-            delta_a,
-            delta_rho,
-            delta_h,
-            delta_p,
+            direction_seq,
+            acceleration_seq,
+            density_seq,
+            divergence_seq,
+            entropy_seq,
+            delta_acceleration,
+            delta_density,
+            delta_entropy,
+            delta_pressure,
             r_app_seq,
             v_rel_seq,
         ],
         axis=-1,
     ).astype(np.float32)
-    return features
 
 
 def to_global_baseline_features(region_features: np.ndarray) -> np.ndarray:

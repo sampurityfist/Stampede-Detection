@@ -20,14 +20,14 @@ def plot_confusion_matrices(
 ) -> None:
     """Plot side-by-side confusion matrices for Baseline, Main, and Reference models."""
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    n = len(cms)
-    fig, axes = plt.subplots(1, n, figsize=(4.5 * n, 4.0), dpi=150)
-    if n == 1:
+    num_plots = len(cms)
+    fig, axes = plt.subplots(1, num_plots, figsize=(4.5 * num_plots, 4.0), dpi=150)
+    if num_plots == 1:
         axes = [axes]
 
-    for ax, (title, cm_list) in zip(axes, cms.items()):
-        cm = np.asarray(cm_list, dtype=int)
-        im = ax.imshow(cm, cmap="Blues")
+    for ax, (title, matrix_values) in zip(axes, cms.items()):
+        matrix = np.asarray(matrix_values, dtype=int)
+        image = ax.imshow(matrix, cmap="Blues")
         ax.set_title(title, fontsize=11, fontweight="bold")
         ax.set_xticks([0, 1])
         ax.set_yticks([0, 1])
@@ -35,20 +35,20 @@ def plot_confusion_matrices(
         ax.set_yticklabels(class_names, fontsize=9)
         ax.set_xlabel("Predicted Label", fontsize=10)
         ax.set_ylabel("Ground Truth Label", fontsize=10)
-        thresh = cm.max() / 2.0 if cm.max() > 0 else 0.5
-        for i in range(cm.shape[0]):
-            for j in range(cm.shape[1]):
+        contrast_threshold = matrix.max() / 2.0 if matrix.max() > 0 else 0.5
+        for row_idx in range(matrix.shape[0]):
+            for col_idx in range(matrix.shape[1]):
                 ax.text(
-                    j,
-                    i,
-                    f"{cm[i, j]}",
+                    col_idx,
+                    row_idx,
+                    f"{matrix[row_idx, col_idx]}",
                     ha="center",
                     va="center",
-                    color="white" if cm[i, j] > thresh else "black",
+                    color="white" if matrix[row_idx, col_idx] > contrast_threshold else "black",
                     fontsize=12,
                     fontweight="bold",
                 )
-        fig.colorbar(im, ax=ax, fraction=0.046, pad=0.04)
+        fig.colorbar(image, ax=ax, fraction=0.046, pad=0.04)
 
     fig.tight_layout()
     fig.savefig(out_path, bbox_inches="tight")
@@ -61,27 +61,27 @@ def plot_training_curves(
 ) -> None:
     """Plot training loss and validation F1 curves for Baseline vs Main models."""
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(11, 4.2), dpi=150)
+    fig, (ax_loss, ax_f1) = plt.subplots(1, 2, figsize=(11, 4.2), dpi=150)
 
-    for label, hist in histories.items():
-        epochs = [h["epoch"] for h in hist]
-        tr_loss = [h["train_loss"] for h in hist]
-        val_f1 = [h["val_f1"] for h in hist]
-        ax1.plot(epochs, tr_loss, marker="o", markersize=4, linewidth=2, label=label)
-        ax2.plot(epochs, val_f1, marker="s", markersize=4, linewidth=2, label=label)
+    for label, history in histories.items():
+        epochs = [entry["epoch"] for entry in history]
+        train_losses = [entry["train_loss"] for entry in history]
+        val_f1_scores = [entry["val_f1"] for entry in history]
+        ax_loss.plot(epochs, train_losses, marker="o", markersize=4, linewidth=2, label=label)
+        ax_f1.plot(epochs, val_f1_scores, marker="s", markersize=4, linewidth=2, label=label)
 
-    ax1.set_title("Training Loss vs. Epoch", fontsize=11, fontweight="bold")
-    ax1.set_xlabel("Epoch")
-    ax1.set_ylabel("Cross-Entropy + Region Loss")
-    ax1.grid(True, linestyle="--", alpha=0.4)
-    ax1.legend()
+    ax_loss.set_title("Training Loss vs. Epoch", fontsize=11, fontweight="bold")
+    ax_loss.set_xlabel("Epoch")
+    ax_loss.set_ylabel("Cross-Entropy + Region Loss")
+    ax_loss.grid(True, linestyle="--", alpha=0.4)
+    ax_loss.legend()
 
-    ax2.set_title("Validation F1 Score vs. Epoch", fontsize=11, fontweight="bold")
-    ax2.set_xlabel("Epoch")
-    ax2.set_ylabel("Validation Binary F1")
-    ax2.set_ylim(0.0, 1.05)
-    ax2.grid(True, linestyle="--", alpha=0.4)
-    ax2.legend()
+    ax_f1.set_title("Validation F1 Score vs. Epoch", fontsize=11, fontweight="bold")
+    ax_f1.set_xlabel("Epoch")
+    ax_f1.set_ylabel("Validation Binary F1")
+    ax_f1.set_ylim(0.0, 1.05)
+    ax_f1.grid(True, linestyle="--", alpha=0.4)
+    ax_f1.legend()
 
     fig.tight_layout()
     fig.savefig(out_path, bbox_inches="tight")
@@ -95,35 +95,35 @@ def plot_lead_time_comparison(
 ) -> None:
     """Plot per-event warning lead time comparison (in frames and seconds) between Baseline and Main."""
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    vid_ids = [r["video_id"] for r in main_per_video if r.get("has_clear_onset")]
-    b_map = {r["video_id"]: (r.get("lead_time_frames") or 0) for r in baseline_per_video}
-    m_map = {r["video_id"]: (r.get("lead_time_frames") or 0) for r in main_per_video}
+    video_ids = [record["video_id"] for record in main_per_video if record.get("has_clear_onset")]
+    baseline_by_video = {record["video_id"]: (record.get("lead_time_frames") or 0) for record in baseline_per_video}
+    main_by_video = {record["video_id"]: (record.get("lead_time_frames") or 0) for record in main_per_video}
 
-    b_vals = [b_map.get(v, 0) for v in vid_ids]
-    m_vals = [m_map.get(v, 0) for v in vid_ids]
+    baseline_leads = [baseline_by_video.get(vid, 0) for vid in video_ids]
+    main_leads = [main_by_video.get(vid, 0) for vid in video_ids]
 
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12, 4.5), dpi=150)
-    x = np.arange(len(vid_ids))
-    width = 0.36
-    ax1.bar(x - width / 2, b_vals, width, label="Baseline (Global Features)", color="#6c757d")
-    ax1.bar(x + width / 2, m_vals, width, label="Main (Per-Region Spatio-Temporal)", color="#d9534f")
-    ax1.axhline(0, color="black", linewidth=1, linestyle="--")
-    ax1.set_title("Warning Lead Time by Event Clip (Frames)", fontsize=11, fontweight="bold")
-    ax1.set_xticks(x)
-    ax1.set_xticklabels(vid_ids, rotation=35, ha="right", fontsize=8)
-    ax1.set_ylabel("Lead Time (Frames before Onset; + = Early)")
-    ax1.grid(True, axis="y", linestyle="--", alpha=0.4)
-    ax1.legend(fontsize=8)
+    fig, (ax_bar, ax_hist) = plt.subplots(1, 2, figsize=(12, 4.5), dpi=150)
+    x_positions = np.arange(len(video_ids))
+    bar_width = 0.36
+    ax_bar.bar(x_positions - bar_width / 2, baseline_leads, bar_width, label="Baseline (Global Features)", color="#6c757d")
+    ax_bar.bar(x_positions + bar_width / 2, main_leads, bar_width, label="Main (Per-Region Spatio-Temporal)", color="#d9534f")
+    ax_bar.axhline(0, color="black", linewidth=1, linestyle="--")
+    ax_bar.set_title("Warning Lead Time by Event Clip (Frames)", fontsize=11, fontweight="bold")
+    ax_bar.set_xticks(x_positions)
+    ax_bar.set_xticklabels(video_ids, rotation=35, ha="right", fontsize=8)
+    ax_bar.set_ylabel("Lead Time (Frames before Onset; + = Early)")
+    ax_bar.grid(True, axis="y", linestyle="--", alpha=0.4)
+    ax_bar.legend(fontsize=8)
 
-    bins = np.linspace(min(b_vals + m_vals + [-10]) - 5, max(b_vals + m_vals + [30]) + 5, 10)
-    ax2.hist(b_vals, bins=bins, alpha=0.65, label="Baseline (Global)", color="#6c757d", edgecolor="black")
-    ax2.hist(m_vals, bins=bins, alpha=0.65, label="Main (Per-Region)", color="#d9534f", edgecolor="black")
-    ax2.axvline(0, color="black", linewidth=1, linestyle="--")
-    ax2.set_title("Warning Lead Time Distribution", fontsize=11, fontweight="bold")
-    ax2.set_xlabel("Warning Lead Time (Frames)")
-    ax2.set_ylabel("Number of Event Clips")
-    ax2.grid(True, linestyle="--", alpha=0.4)
-    ax2.legend(fontsize=8)
+    bins = np.linspace(min(baseline_leads + main_leads + [-10]) - 5, max(baseline_leads + main_leads + [30]) + 5, 10)
+    ax_hist.hist(baseline_leads, bins=bins, alpha=0.65, label="Baseline (Global)", color="#6c757d", edgecolor="black")
+    ax_hist.hist(main_leads, bins=bins, alpha=0.65, label="Main (Per-Region)", color="#d9534f", edgecolor="black")
+    ax_hist.axvline(0, color="black", linewidth=1, linestyle="--")
+    ax_hist.set_title("Warning Lead Time Distribution", fontsize=11, fontweight="bold")
+    ax_hist.set_xlabel("Warning Lead Time (Frames)")
+    ax_hist.set_ylabel("Number of Event Clips")
+    ax_hist.grid(True, linestyle="--", alpha=0.4)
+    ax_hist.legend(fontsize=8)
 
     fig.tight_layout()
     fig.savefig(out_path, bbox_inches="tight")
@@ -136,15 +136,15 @@ def plot_ablation_summary(
 ) -> None:
     """Plot horizontal bar chart of F1 scores across all architectural and feature ablations."""
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    names = [r["name"] for r in ablation_records]
-    f1s = [r["f1_mean"] for r in ablation_records]
-    stds = [r.get("f1_std", 0.0) for r in ablation_records]
+    names = [record["name"] for record in ablation_records]
+    mean_f1s = [record["f1_mean"] for record in ablation_records]
+    std_f1s = [record.get("f1_std", 0.0) for record in ablation_records]
 
     fig, ax = plt.subplots(figsize=(9, max(4.5, 0.35 * len(names))), dpi=150)
-    y = np.arange(len(names))
-    colors = ["#2b5c8f" if "main" not in n.lower() else "#d9534f" for n in names]
-    ax.barh(y, f1s, xerr=stds, color=colors, alpha=0.88, edgecolor="black", capsize=3)
-    ax.set_yticks(y)
+    y_positions = np.arange(len(names))
+    colors = ["#2b5c8f" if "main" not in name.lower() else "#d9534f" for name in names]
+    ax.barh(y_positions, mean_f1s, xerr=std_f1s, color=colors, alpha=0.88, edgecolor="black", capsize=3)
+    ax.set_yticks(y_positions)
     ax.set_yticklabels(names, fontsize=9)
     ax.invert_yaxis()
     ax.set_xlabel("Binary F1 Score (Mean ± Std across Seeds)", fontsize=10)
@@ -155,6 +155,37 @@ def plot_ablation_summary(
     fig.tight_layout()
     fig.savefig(out_path, bbox_inches="tight")
     plt.close(fig)
+
+
+def _compose_heatmap_overlay_frame(
+    frame_bgr: np.ndarray,
+    region_map: np.ndarray,
+    frame_idx: int,
+    gt_label: int,
+    clip_prob: float,
+    onset_frame: int | None,
+    display_width: int,
+    display_height: int,
+    needs_resize: bool,
+) -> np.ndarray:
+    """Render a GxG risk map and status banner onto a single BGR frame."""
+    display_frame = (
+        cv2.resize(frame_bgr, (display_width, display_height), interpolation=cv2.INTER_CUBIC)
+        if needs_resize
+        else frame_bgr.copy()
+    )
+    normalized_map = np.clip(region_map, 0.0, 1.0).astype(np.float32)
+    heat_u8 = np.uint8(255 * cv2.resize(normalized_map, (display_width, display_height), interpolation=cv2.INTER_CUBIC))
+    heat_bgr = cv2.applyColorMap(heat_u8, cv2.COLORMAP_JET)
+    blended = cv2.addWeighted(display_frame, 0.62, heat_bgr, 0.38, 0)
+
+    status_text = f"Frame {frame_idx} | GT: {'RISK' if gt_label == 1 else 'NORM'} | Score: {clip_prob:.2f}"
+    if onset_frame is not None:
+        status_text += f" | Onset: {onset_frame}"
+    cv2.rectangle(blended, (0, display_height - 26), (display_width, display_height), (15, 15, 15), -1)
+    text_color = (80, 90, 255) if clip_prob >= 0.5 else (120, 240, 120)
+    cv2.putText(blended, status_text, (8, display_height - 8), cv2.FONT_HERSHEY_SIMPLEX, 0.44, text_color, 1, cv2.LINE_AA)
+    return blended
 
 
 def render_risk_heatmap_overlays(
@@ -181,39 +212,39 @@ def render_risk_heatmap_overlays(
     if not frames_bgr:
         return
 
-    h, w = frames_bgr[0].shape[:2]
-    fourcc = cv2.VideoWriter_fourcc(*"MJPG")
-    writer = cv2.VideoWriter(str(out_avi_path), fourcc, fps, (w, h))
+    src_height, src_width = frames_bgr[0].shape[:2]
+    # Upscale compact 84x84 inputs so overlay text and heatmap contours remain legible.
+    upscale_factor = max(1, int(np.ceil(320 / max(src_width, 1))))
+    display_width, display_height = src_width * upscale_factor, src_height * upscale_factor
+    writer = cv2.VideoWriter(str(out_avi_path), cv2.VideoWriter_fourcc(*"MJPG"), fps, (display_width, display_height))
 
-    overlaid_frames: list[np.ndarray] = []
-    for frame, rmap, f_idx, gt, prob in zip(frames_bgr, region_maps, frame_indices, gt_labels, clip_probs):
-        # Upsample GxG risk map to frame size (w, h)
-        rmap_norm = np.clip(rmap, 0.0, 1.0).astype(np.float32)
-        heat_u8 = np.uint8(255 * cv2.resize(rmap_norm, (w, h), interpolation=cv2.INTER_CUBIC))
-        heat_color = cv2.applyColorMap(heat_u8, cv2.COLORMAP_JET)
-        blended = cv2.addWeighted(frame, 0.62, heat_color, 0.38, 0)
-
-        # Draw status bar at bottom
-        status_str = f"Frame {f_idx} | GT: {'RISK' if gt == 1 else 'NORM'} | Score: {prob:.2f}"
-        if onset_frame is not None:
-            status_str += f" | Onset: {onset_frame}"
-        cv2.rectangle(blended, (0, h - 26), (w, h), (15, 15, 15), -1)
-        color = (80, 90, 255) if prob >= 0.5 else (120, 240, 120)
-        cv2.putText(blended, status_str, (8, h - 8), cv2.FONT_HERSHEY_SIMPLEX, 0.44, color, 1, cv2.LINE_AA)
-        writer.write(blended)
-        overlaid_frames.append(cv2.cvtColor(blended, cv2.COLOR_BGR2RGB))
+    overlaid_rgb_frames: list[np.ndarray] = []
+    for frame_bgr, region_map, frame_idx, gt_label, clip_prob in zip(
+        frames_bgr, region_maps, frame_indices, gt_labels, clip_probs
+    ):
+        blended_bgr = _compose_heatmap_overlay_frame(
+            frame_bgr=frame_bgr,
+            region_map=region_map,
+            frame_idx=frame_idx,
+            gt_label=gt_label,
+            clip_prob=clip_prob,
+            onset_frame=onset_frame,
+            display_width=display_width,
+            display_height=display_height,
+            needs_resize=upscale_factor > 1,
+        )
+        writer.write(blended_bgr)
+        overlaid_rgb_frames.append(cv2.cvtColor(blended_bgr, cv2.COLOR_BGR2RGB))
 
     writer.release()
 
-    # Build 6-frame contact sheet across the clip sequence
-    n_total = len(overlaid_frames)
-    sample_positions = np.linspace(0, n_total - 1, min(6, n_total), dtype=int)
+    num_frames = len(overlaid_rgb_frames)
+    sample_positions = np.linspace(0, num_frames - 1, min(6, num_frames), dtype=int)
     fig, axes = plt.subplots(2, 3, figsize=(12, 6.5), dpi=150)
-    axes_flat = axes.flatten()
-    for ax_idx, ax in enumerate(axes_flat):
+    for ax_idx, ax in enumerate(axes.flatten()):
         if ax_idx < len(sample_positions):
             pos = int(sample_positions[ax_idx])
-            ax.imshow(overlaid_frames[pos])
+            ax.imshow(overlaid_rgb_frames[pos])
             ax.set_title(
                 f"Frame {frame_indices[pos]} | GT={gt_labels[pos]} | Risk={clip_probs[pos]:.2f}",
                 fontsize=9,

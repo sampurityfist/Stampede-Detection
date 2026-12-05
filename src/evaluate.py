@@ -22,28 +22,26 @@ def compute_classification_metrics(
     y_prob: np.ndarray | None = None,
 ) -> dict[str, Any]:
     """Compute accuracy, precision, recall, F1, false-alarm rate (FPR on normal clips), and confusion matrix."""
-    y_t = np.asarray(y_true, dtype=np.int64)
-    y_p = np.asarray(y_pred, dtype=np.int64)
+    _ = y_prob  # Retained in public signature for callers that also pass predicted probabilities.
+    y_true_arr = np.asarray(y_true, dtype=np.int64)
+    y_pred_arr = np.asarray(y_pred, dtype=np.int64)
 
-    acc = float(accuracy_score(y_t, y_p))
-    prec = float(precision_score(y_t, y_p, zero_division=0))
-    rec = float(recall_score(y_t, y_p, zero_division=0))
-    f1 = float(f1_score(y_t, y_p, zero_division=0))
+    accuracy = float(accuracy_score(y_true_arr, y_pred_arr))
+    precision = float(precision_score(y_true_arr, y_pred_arr, zero_division=0))
+    recall = float(recall_score(y_true_arr, y_pred_arr, zero_division=0))
+    f1 = float(f1_score(y_true_arr, y_pred_arr, zero_division=0))
 
-    # False-alarm rate = FP / (FP + TN) = fraction of normal clips/frames flagged as abnormal
-    normal_mask = y_t == 0
-    if np.any(normal_mask):
-        far = float(np.mean(y_p[normal_mask] == 1))
-    else:
-        far = 0.0
+    # False-alarm rate = FP / (FP + TN) = fraction of normal clips/frames flagged as abnormal.
+    normal_mask = y_true_arr == 0
+    false_alarm_rate = float(np.mean(y_pred_arr[normal_mask] == 1)) if np.any(normal_mask) else 0.0
 
-    cm = confusion_matrix(y_t, y_p, labels=[0, 1]).tolist()
+    cm = confusion_matrix(y_true_arr, y_pred_arr, labels=[0, 1]).tolist()
     return {
-        "accuracy": round(acc, 4),
-        "precision": round(prec, 4),
-        "recall": round(rec, 4),
+        "accuracy": round(accuracy, 4),
+        "precision": round(precision, 4),
+        "recall": round(recall, 4),
         "f1": round(f1, 4),
-        "false_alarm_rate": round(far, 4),
+        "false_alarm_rate": round(false_alarm_rate, 4),
         "confusion_matrix": cm,
     }
 
@@ -63,28 +61,28 @@ def compute_video_lead_time(
         (Positive value = early warning before ground-truth onset; negative = late detection).
       - Reported only on videos that contain a clear transition from normal (0) to abnormal (1).
     """
-    f_idx = np.asarray(frame_indices, dtype=np.int64)
+    sorted_frames = np.asarray(frame_indices, dtype=np.int64)
     labels = np.asarray(frame_labels, dtype=np.int64)
     scores = np.asarray(risk_scores, dtype=np.float64)
 
-    order = np.argsort(f_idx)
-    f_idx = f_idx[order]
+    order = np.argsort(sorted_frames)
+    sorted_frames = sorted_frames[order]
     labels = labels[order]
     scores = scores[order]
 
-    abnormal_pos = np.where(labels == 1)[0]
-    normal_pos = np.where(labels == 0)[0]
-    if len(abnormal_pos) == 0 or len(normal_pos) == 0:
+    abnormal_positions = np.where(labels == 1)[0]
+    normal_positions = np.where(labels == 0)[0]
+    if len(abnormal_positions) == 0 or len(normal_positions) == 0:
         return {"has_clear_onset": False}
 
-    first_abn_pos = int(abnormal_pos[0])
-    if first_abn_pos == 0:
-        # Video starts abnormal at frame 0; no normal->abnormal transition onset
+    first_abnormal_pos = int(abnormal_positions[0])
+    if first_abnormal_pos == 0:
+        # Video starts abnormal at frame 0; there is no normal-to-abnormal transition.
         return {"has_clear_onset": False}
 
-    onset_frame = int(f_idx[first_abn_pos])
-    alarm_pos = np.where(scores >= threshold)[0]
-    if len(alarm_pos) == 0:
+    onset_frame = int(sorted_frames[first_abnormal_pos])
+    alarm_positions = np.where(scores >= threshold)[0]
+    if len(alarm_positions) == 0:
         return {
             "has_clear_onset": True,
             "detected": False,
@@ -94,16 +92,16 @@ def compute_video_lead_time(
             "lead_time_seconds": None,
         }
 
-    first_alarm_frame = int(f_idx[int(alarm_pos[0])])
+    first_alarm_frame = int(sorted_frames[int(alarm_positions[0])])
     lead_frames = int(onset_frame - first_alarm_frame)
-    lead_sec = float(lead_frames / max(fps, 1e-6))
+    lead_seconds = float(lead_frames / max(fps, 1e-6))
     return {
         "has_clear_onset": True,
         "detected": True,
         "onset_frame": onset_frame,
         "first_alarm_frame": first_alarm_frame,
         "lead_time_frames": lead_frames,
-        "lead_time_seconds": round(lead_sec, 4),
+        "lead_time_seconds": round(lead_seconds, 4),
     }
 
 
@@ -111,25 +109,26 @@ def summarize_lead_times(video_records: list[dict[str, Any]], threshold: float =
     """Aggregate warning lead times across all videos with a clear labelled onset."""
     per_video: list[dict[str, Any]] = []
     lead_frames_list: list[int] = []
-    lead_sec_list: list[float] = []
+    lead_seconds_list: list[float] = []
 
-    for rec in video_records:
-        res = compute_video_lead_time(
-            rec["frame_indices"],
-            rec["frame_labels"],
-            rec["risk_scores"],
+    for record in video_records:
+        video_result = compute_video_lead_time(
+            record["frame_indices"],
+            record["frame_labels"],
+            record["risk_scores"],
             threshold=threshold,
-            fps=float(rec.get("fps", fps)),
+            fps=float(record.get("fps", fps)),
         )
-        res["video_id"] = rec.get("video_id", "unknown")
-        per_video.append(res)
-        if res.get("has_clear_onset") and res.get("detected") and res["lead_time_frames"] is not None:
-            lead_frames_list.append(int(res["lead_time_frames"]))
-            lead_sec_list.append(float(res["lead_time_seconds"]))
+        video_result["video_id"] = record.get("video_id", "unknown")
+        per_video.append(video_result)
+        if video_result.get("has_clear_onset") and video_result.get("detected") and video_result["lead_time_frames"] is not None:
+            lead_frames_list.append(int(video_result["lead_time_frames"]))
+            lead_seconds_list.append(float(video_result["lead_time_seconds"]))
 
+    num_onset_videos = sum(1 for result in per_video if result.get("has_clear_onset"))
     if not lead_frames_list:
         return {
-            "num_onset_videos": sum(1 for r in per_video if r.get("has_clear_onset")),
+            "num_onset_videos": num_onset_videos,
             "num_detected_videos": 0,
             "mean_lead_frames": None,
             "median_lead_frames": None,
@@ -139,14 +138,14 @@ def summarize_lead_times(video_records: list[dict[str, Any]], threshold: float =
         }
 
     return {
-        "num_onset_videos": sum(1 for r in per_video if r.get("has_clear_onset")),
+        "num_onset_videos": num_onset_videos,
         "num_detected_videos": len(lead_frames_list),
         "mean_lead_frames": round(float(np.mean(lead_frames_list)), 2),
         "median_lead_frames": round(float(np.median(lead_frames_list)), 2),
         "std_lead_frames": round(float(np.std(lead_frames_list)), 2),
-        "mean_lead_seconds": round(float(np.mean(lead_sec_list)), 3),
-        "median_lead_seconds": round(float(np.median(lead_sec_list)), 3),
-        "std_lead_seconds": round(float(np.std(lead_sec_list)), 3),
+        "mean_lead_seconds": round(float(np.mean(lead_seconds_list)), 3),
+        "median_lead_seconds": round(float(np.median(lead_seconds_list)), 3),
+        "std_lead_seconds": round(float(np.std(lead_seconds_list)), 3),
         "per_video": per_video,
     }
 
@@ -161,48 +160,51 @@ def run_paired_wilcoxon_test(
     Explicitly reports whether the difference is statistically significant at alpha,
     handling ties or small sample sizes transparently.
     """
-    b_arr = np.asarray(baseline_scores, dtype=np.float64)
-    m_arr = np.asarray(main_scores, dtype=np.float64)
-    if len(b_arr) != len(m_arr):
+    baseline_arr = np.asarray(baseline_scores, dtype=np.float64)
+    main_arr = np.asarray(main_scores, dtype=np.float64)
+    if len(baseline_arr) != len(main_arr):
         raise ValueError("Baseline and Main score arrays must have identical length for paired test")
 
-    diffs = m_arr - b_arr
+    diffs = main_arr - baseline_arr
     if np.allclose(diffs, 0.0):
         return {
             "statistic": 0.0,
             "p_value": 1.0,
             "significant": False,
             "alpha": alpha,
-            "n_pairs": len(b_arr),
+            "n_pairs": len(baseline_arr),
             "mean_diff": 0.0,
             "statement": "Difference is NOT statistically significant (all paired differences are zero; p = 1.0).",
         }
 
     try:
-        res = wilcoxon(m_arr, b_arr, zero_method="zsplit", alternative="two-sided")
-        stat = float(res.statistic)
-        pval = float(res.pvalue)
+        test_result = wilcoxon(main_arr, baseline_arr, zero_method="zsplit", alternative="two-sided")
+        statistic = float(test_result.statistic)
+        p_value = float(test_result.pvalue)
     except Exception as exc:
         return {
             "statistic": None,
             "p_value": 1.0,
             "significant": False,
             "alpha": alpha,
-            "n_pairs": len(b_arr),
+            "n_pairs": len(baseline_arr),
             "mean_diff": round(float(np.mean(diffs)), 4),
             "statement": f"Difference is NOT statistically significant (Wilcoxon could not reject null: {exc}).",
         }
 
-    sig = bool(pval < alpha)
-    verdict = "IS statistically significant" if sig else "is NOT statistically significant"
+    is_significant = bool(p_value < alpha)
+    verdict = "IS statistically significant" if is_significant else "is NOT statistically significant"
     return {
-        "statistic": round(stat, 4),
-        "p_value": round(pval, 4),
-        "significant": sig,
+        "statistic": round(statistic, 4),
+        "p_value": round(p_value, 4),
+        "significant": is_significant,
         "alpha": alpha,
-        "n_pairs": len(b_arr),
+        "n_pairs": len(baseline_arr),
         "mean_diff": round(float(np.mean(diffs)), 4),
-        "statement": f"Paired Wilcoxon signed-rank test (n={len(b_arr)}): statistic={stat:.4f}, p={pval:.4f} -> difference {verdict} at alpha={alpha}.",
+        "statement": (
+            f"Paired Wilcoxon signed-rank test (n={len(baseline_arr)}): "
+            f"statistic={statistic:.4f}, p={p_value:.4f} -> difference {verdict} at alpha={alpha}."
+        ),
     }
 
 
