@@ -22,7 +22,7 @@ model:
   vit_heads: 4
   temporal_mode: lstm
   fusion_mode: concat
-  num_classes: 2
+  num_classes: 3
   dropout: 0.15
   drop_path_rate: 0.1
   use_cnn_stem: true

@@ -1,0 +1,46 @@
+{
+  "test_clips": 70,
+  "test_accuracy": 0.6143,
+  "macro_precision": 0.6093,
+  "macro_recall": 0.5701,
+  "macro_f1": 0.5577,
+  "per_class": {
+    "normal": {
+      "precision": 0.6667,
+      "recall": 0.6667,
+      "f1": 0.6667
+    },
+    "moderate": {
+      "precision": 0.5714,
+      "recall": 0.2222,
+      "f1": 0.32
+    },
+    "extreme": {
+      "precision": 0.5897,
+      "recall": 0.8214,
+      "f1": 0.6866
+    }
+  },
+  "confusion_matrix": [
+    [
+      16,
+      2,
+      6
+    ],
+    [
+      4,
+      4,
+      10
+    ],
+    [
+      4,
+      1,
+      23
+    ]
+  ],
+  "density_test_metrics": {
+    "MAE": 41.2459,
+    "MSE": 20877.8867,
+    "RMSE": 144.4918
+  }
+}

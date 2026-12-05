@@ -204,41 +204,49 @@ def extract_and_cache_severity_videos(
     class_map = [("normal", 0, 0), ("moderate", 1, 1), ("extreme", 2, 1)]
     all_caches: dict[str, dict[str, dict[str, Any]]] = {}
 
-    has_all_caches = all((proc_dir / cls_name / "videos_features.npz").exists() for cls_name, _, _ in class_map)
+    has_all_caches = all(
+        (proc_dir / sp / cls_name / "videos_features.npz").exists()
+        for sp in ("train", "test")
+        for cls_name, _, _ in class_map
+    )
     if not has_all_caches:
         has_any_raw = any(
-            (raw_dir / cls_name / "videos").exists()
+            (raw_dir / sp / cls_name / "videos").exists()
             and any(
                 path.is_file() and path.suffix.lower() in {".avi", ".mp4", ".mov"}
-                for path in (raw_dir / cls_name / "videos").glob("*")
+                for path in (raw_dir / sp / cls_name / "videos").glob("*")
             )
+            for sp in ("train", "test")
             for cls_name, _, _ in class_map
         )
         if not has_any_raw:
             raise FileNotFoundError(
-                f"No processed caches in '{proc_dir}' and no raw video files in '{raw_dir}/{{normal,moderate,extreme}}/videos/'. "
-                "See data/README.md to download data.zip, or run `python -m src.infer --demo` / `pytest` for synthetic verification."
+                f"No processed caches in '{proc_dir}/{{train,test}}' and no raw video files in '{raw_dir}/{{train,test}}/{{normal,moderate,extreme}}/videos/'. "
+                "See data/README.md to download data.zip."
             )
 
     for cls_name, severity_label, binary_label in class_map:
-        out_npz = proc_dir / cls_name / "videos_features.npz"
-        if out_npz.exists():
-            loaded = np.load(out_npz, allow_pickle=True)["videos"].item()
-            if loaded:
-                all_caches[cls_name] = loaded
+        tr_npz = proc_dir / "train" / cls_name / "videos_features.npz"
+        te_npz = proc_dir / "test" / cls_name / "videos_features.npz"
+        if tr_npz.exists() and te_npz.exists():
+            merged: dict[str, dict[str, Any]] = {}
+            for p in (tr_npz, te_npz):
+                with np.load(p, allow_pickle=True) as z:
+                    merged.update(z["videos"].item())
+            if merged:
+                all_caches[cls_name] = merged
                 continue
 
-        video_dir = raw_dir / cls_name / "videos"
-        video_files = (
-            sorted(
-                path for path in video_dir.glob("*")
-                if path.is_file() and path.suffix.lower() in {".avi", ".mp4", ".mov"}
-            )
-            if video_dir.exists()
-            else []
-        )
+        video_files: list[Path] = []
+        for sp in ("train", "test"):
+            vdir = raw_dir / sp / cls_name / "videos"
+            if vdir.exists():
+                video_files.extend(
+                    sorted(path for path in vdir.glob("*") if path.is_file() and path.suffix.lower() in {".avi", ".mp4", ".mov"})
+                )
 
-        class_cache: dict[str, dict[str, Any]] = {}
+        tr_cache: dict[str, dict[str, Any]] = {}
+        te_cache: dict[str, dict[str, Any]] = {}
         for video_idx, video_path in enumerate(video_files):
             split, is_umn3, is_mall, source_dataset = _infer_video_metadata(video_path, video_idx)
             sampled = _sample_and_preprocess_video_frames(
@@ -277,15 +285,17 @@ def extract_and_cache_severity_videos(
                 entry["reg_grid_9"] = extract_clip_region_features(flows, dmaps, grid_size=9, region_mode="grid")
                 entry["reg_cluster_7"] = extract_clip_region_features(flows, dmaps, grid_size=7, region_mode="cluster")
 
-            class_cache[stem] = entry
+            if split == "test":
+                te_cache[stem] = entry
+            else:
+                tr_cache[stem] = entry
 
-        out_npz.parent.mkdir(parents=True, exist_ok=True)
-        np.savez_compressed(out_npz, videos=np.array(class_cache, dtype=object))
-        print(
-            f"[cache] Saved data/processed/{cls_name}/videos_features.npz: {len(class_cache)} videos",
-            flush=True,
-        )
-        all_caches[cls_name] = class_cache
+        for sp, sub in (("train", tr_cache), ("test", te_cache)):
+            out_npz = proc_dir / sp / cls_name / "videos_features.npz"
+            out_npz.parent.mkdir(parents=True, exist_ok=True)
+            np.savez_compressed(out_npz, videos=np.array(sub, dtype=object))
+            print(f"[cache] Saved data/processed/{sp}/{cls_name}/videos_features.npz: {len(sub)} videos", flush=True)
+        all_caches[cls_name] = {**tr_cache, **te_cache}
 
     return all_caches
 
@@ -600,38 +610,56 @@ def extract_and_cache_severity_folders(
     splits: dict[str, list[dict[str, Any]]] = {"train": [], "val": [], "test": []}
     for cls_name in ["normal", "moderate", "extreme"]:
         for vid_key, entry in sorted(sev_caches[cls_name].items()):
-            flows = entry["flows"][:clip_len]
-            dmaps = entry["density_maps"][:clip_len]
-            reg_f = entry["reg_grid_7"][:clip_len]
-            bgr_arr = entry["bgr_frames"][:clip_len]
-            enc_flow = flow_to_mag_sincos(flows)
-            visual = np.concatenate([enc_flow, dmaps[..., None]], axis=-1).transpose(0, 3, 1, 2)
+            flows_all = entry["flows"]
+            dmaps_all = entry["density_maps"]
+            reg_all = entry["reg_grid_7"]
+            bgr_all = entry["bgr_frames"]
+            n_frames = len(flows_all)
+            if n_frames < clip_len:
+                continue
+
+            # Extract up to 4 evenly-spaced sliding clips per video so all motion phases are covered
+            max_start = n_frames - clip_len
+            if max_start == 0:
+                starts = [0]
+            else:
+                n_clips = min(4, 1 + max_start // max(clip_len // 2, 1))
+                starts = sorted(set(int(round(s)) for s in np.linspace(0, max_start, n_clips)))
 
             label_3c = int(entry["severity_label"])
-            reg_target = _compute_weak_region_target(
-                reg_f,
-                is_abnormal=(label_3c > 0),
-                grid_size=grid_size,
-                high_speed_value=1.0 if label_3c == 2 else 0.65,
-                low_speed_value=0.2,
-            )
+            for start in starts:
+                end = start + clip_len
+                flows = flows_all[start:end]
+                dmaps = dmaps_all[start:end]
+                reg_f = reg_all[start:end]
+                bgr_arr = bgr_all[start:end]
+                enc_flow = flow_to_mag_sincos(flows)
+                visual = np.concatenate([enc_flow, dmaps[..., None]], axis=-1).transpose(0, 3, 1, 2)
 
-            splits[str(entry["split"])].append(
-                {
-                    "video_id": vid_key,
-                    "scene_id": cls_name,
-                    "dataset_name": str(entry["source_dataset"]),
-                    "fps": float(entry["fps"]),
-                    "onset_frame": 0 if label_3c > 0 else 999999,
-                    "end_frame_idx": clip_len * frame_stride,
-                    "label": label_3c,
-                    "binary_label": int(entry["binary_label"]),
-                    "visual": visual.astype(np.float32),
-                    "region_features": reg_f.astype(np.float32),
-                    "region_target": reg_target,
-                    "end_bgr_frame": bgr_arr[-1],
-                }
-            )
+                reg_target = _compute_weak_region_target(
+                    reg_f,
+                    is_abnormal=(label_3c > 0),
+                    grid_size=grid_size,
+                    high_speed_value=1.0 if label_3c == 2 else 0.65,
+                    low_speed_value=0.2,
+                )
+
+                splits[str(entry["split"])].append(
+                    {
+                        "video_id": vid_key,
+                        "scene_id": cls_name,
+                        "dataset_name": str(entry["source_dataset"]),
+                        "fps": float(entry["fps"]),
+                        "onset_frame": 0 if label_3c > 0 else 999999,
+                        "end_frame_idx": end * frame_stride,
+                        "label": label_3c,
+                        "binary_label": int(entry["binary_label"]),
+                        "visual": visual.astype(np.float32),
+                        "region_features": reg_f.astype(np.float32),
+                        "region_target": reg_target,
+                        "end_bgr_frame": bgr_arr[-1],
+                    }
+                )
     return splits["train"], splits["val"], splits["test"]
 
 

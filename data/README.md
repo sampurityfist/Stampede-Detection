@@ -7,7 +7,7 @@ Raw videos/images (~4.7 GB) and preprocessed `.npz` feature caches (~944 MB) exc
 ## Setup Instructions
 1. Download the `data.zip` archive from the Google Drive link above.
 2. Extract it into this `data/` directory so the folders match:
-   - `data/raw/{normal,moderate,extreme}/{videos,images}/`
-   - `data/processed/{normal,moderate,extreme}/{images_counting.npz,videos_features.npz}`
-3. Run `python -B tests/test.py` to evaluate the trained model or `python -u -m src.train --stage main` to retrain.
+   - `data/raw/{train,test}/{normal,moderate,extreme}/{videos,images}/`
+   - `data/processed/{train,test}/{normal,moderate,extreme}/{images_counting.npz,videos_features.npz}`
+3. Run `python -B tests/test.py` for the 60-photo untrained stress test or `python -B tests/show_metrics.py` for full metrics and figures.
 

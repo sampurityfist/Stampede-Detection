@@ -31,8 +31,8 @@ from src.models import HybridStampedeModel
 from src.visualize import render_risk_heatmap_overlays
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-RESULTS_DIR = REPO_ROOT / "results"
-CKPT_DIR = RESULTS_DIR / "checkpoints"
+RESULTS_DIR = REPO_ROOT / "training_and_testing" / "results"
+CKPT_DIR = REPO_ROOT / "checkpoints"
 FIG_DIR = RESULTS_DIR / "figures"
 
 
@@ -65,20 +65,19 @@ def _load_hybrid_checkpoint(
 def load_config_and_models(
     device: torch.device | None = None,
 ) -> tuple[dict[str, Any], ScratchDensityRegressor, HybridStampedeModel, HybridStampedeModel | None]:
-    """Load configs/default.yaml and trained checkpoints from results/checkpoints/."""
+    """Load configs/default.yaml and trained checkpoints from checkpoints/."""
     if device is None:
         device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
     cfg = yaml.safe_load((REPO_ROOT / "configs" / "default.yaml").read_text(encoding="utf-8"))
     model_cfg = cfg["model"]
 
-    density_ckpt = CKPT_DIR / "density_regressor.pt"
-    main_ckpt = CKPT_DIR / "main_hybrid_seed42.pt"
-    baseline_ckpt = CKPT_DIR / "baseline_hybrid_seed42.pt"
+    density_ckpt = CKPT_DIR / "density_regressor_all.pt"
+    main_ckpt = CKPT_DIR / "severity_3class_hybrid.pt"
 
     if not density_ckpt.exists() or not main_ckpt.exists():
         raise FileNotFoundError(
-            f"Missing trained checkpoints in {CKPT_DIR}. Expected density_regressor.pt and main_hybrid_seed42.pt."
+            f"Missing trained 3-class checkpoints in {CKPT_DIR}. Expected density_regressor_all.pt and severity_3class_hybrid.pt."
         )
 
     density_model = ScratchDensityRegressor(base_channels=32).to(device)
@@ -86,8 +85,7 @@ def load_config_and_models(
     density_model.eval()
 
     main_model = _load_hybrid_checkpoint(model_cfg, main_ckpt, device)
-    baseline_model = _load_hybrid_checkpoint(model_cfg, baseline_ckpt, device) if baseline_ckpt.exists() else None
-    return cfg, density_model, main_model, baseline_model
+    return cfg, density_model, main_model, None
 
 
 def generate_synthetic_crowd_video(

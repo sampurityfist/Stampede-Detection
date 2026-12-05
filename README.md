@@ -1,112 +1,128 @@
-# Stampede Detection Using Spatial and Temporal Analysis of Crowd Motion Parameters
+# Stampede Detection Using Spatial and Temporal Crowd Motion
 
-A from-scratch hybrid spatio-temporal deep learning repository for early and localized detection of dangerous crowd transitions (normal $\rightarrow$ moderate pre-stampede buildup $\rightarrow$ extreme stampede/panic surge) from CCTV surveillance video.
+A from-scratch deep learning system that detects dangerous crowd transitions in CCTV video and localizes high-risk zones on a $7 \times 7$ spatial grid.
 
----
+Every model classifies a 16-frame video clip into three severity levels:
+- **Normal (`0`)** — calm walking, low density ($< 50$ heads/frame)
+- **Moderate (`1`)** — pre-stampede congestion and buildup ($50\text{--}299$ heads/frame)
+- **Extreme (`2`)** — active stampede, panic surge, or crush ($\ge 300$ heads/frame)
 
-## 1. Project Overview
-
-1. **From-Scratch Training:** Every neural module (`ScratchDensityRegressor`, `RegionCNNStem`, `FactorizedSpaceTimeViT`, `TemporalAggregator`, `HybridStampedeModel`, `ScratchCNNLSTM`) is randomly initialized and trained from scratch without external pretrained checkpoints ([tests/test_no_pretrained.py](tests/test_no_pretrained.py)).
-2. **Per-Region Spatio-Temporal Dynamics vs. Global Baseline:** Partitioning each frame into a $G \times G$ grid ($G=7$) and extracting $12$ physical crowd dynamics parameters ($s, \bar{\theta}, a_t, \rho, \text{div}, H, \Delta a, \Delta\rho, \Delta H, \Delta P, R_{\text{app}}, V_{\text{rel}}$) enables earlier and localized warning compared to whole-scene global averages under identical hyperparameters, seeds, and splits.
-3. **Literature Foundation:** Architectural design choices (convolutional token stems, divided space-time attention, stochastic depth, label smoothing) are based on 2020–2024 crowd analysis and vision transformer literature ([report/literature_review.md](report/literature_review.md)).
-4. **Public Benchmark Datasets:** All data in `data/raw/` comes from standard public crowd analysis benchmarks.
+All neural modules are trained from random initialization with **no pretrained weights**.
 
 ---
 
-## 2. Dataset Provenance & Folder Organization
+## How It Works
 
-All datasets are organized under `data/raw/{normal,moderate,extreme}/` into `videos/` and `images/` with uniform lowercase `snake_case` filenames (see [report/data_cards.md](report/data_cards.md) for full data cards):
+1. **Motion & Density Extraction:** Computes dense Farneback optical flow ($v_{\text{mag}}, \sin\theta, \cos\theta$) and predicts a per-frame crowd density map ($D_t$) using a from-scratch CNN (`ScratchDensityRegressor`).
+2. **Regional Physics Features:** Splits each frame into a $7 \times 7$ grid ($49$ cells) and computes $12$ crowd dynamics features per cell (speed, direction, acceleration, density, divergence, direction entropy, their temporal changes, approach rate, and relative neighbor velocity).
+3. **Hybrid Space-Time Model (`HybridStampedeModel`):**
+   - **CNN Stem** encodes the 4-channel flow + density frames into $49$ spatial tokens.
+   - **Factorized Space-Time ViT** attends across spatial cells (dynamic attention-based clustering) and across time.
+   - **Feature Fusion + Per-Region LSTM** combines the visual tokens with the $12$ physics features to output both a clip-level 3-class prediction and a $7 \times 7$ risk heatmap.
 
-| Dataset Source | Type | Original Source URL | Curated Files in `data/raw/` |
-| :--- | :--- | :--- | :--- |
-| **UMN Unusual Crowd Activity (3 Scenes)** | Video (`.avi`) | `https://mha.cs.umn.edu/Movies/Crowd-Activity-All.avi` | **32 clips** (`11` normal, `11` moderate, `10` extreme) |
-| **UMN Courtyard / Mall Activity** | Video (`.avi`) | `https://mha.cs.umn.edu/Movies/AbnormalCrowdActivity-Mall.avi` | **17 clips** (`6` normal, `5` moderate, `6` extreme) |
-| **Violent Flows (5-Fold Crowd Database)** | Video (`.avi`) | `https://www.openu.ac.il/home/hassner/data/violentflows/` | **238 clips** (`63` normal, `57` moderate, `118` extreme) |
-| **CUHK Mall Crowd Counting** | Photos (`.jpg`) | `http://personal.ie.cuhk.edu.hk/~ccloy/files/datasets/mall_dataset.zip` | **2,000 photos** ($62,315$ annotated heads) |
-| **ShanghaiTech Part A & Part B** | Photos (`.jpg`) | `https://github.com/desenzhou/ShanghaiTechDataset` | **1,198 photos** ($482$ Part A + $716$ Part B; $330,165$ heads) |
-| **UCF-QNRF High-Density Counting** | Photos (`.jpg`) | `https://www.crcv.ucf.edu/data/ucf-qnrf/` | **1,535 photos** ($1,251,642$ annotated heads, up to $12,865$/frame) |
+![Hybrid Spatio-Temporal Stampede Detection Architecture](report/architecture.png)
 
-### Summary by Crowd Severity Class (`data/raw/manifest.json` in `data.zip`):
-
-| Severity Folder | Meaning | Video Clips (`videos/`) | Crowd Photos (`images/`) |
-| :--- | :--- | :---: | :---: |
-| **`normal/`** (Class 0) | Calm crowd walking, low density ($< 50$ heads/frame) | **80** | **2,156** |
-| **`moderate/`** (Class 1) | Pre-stampede transition buildup, moderate congestion ($50\text{--}299$ heads/frame) | **73** | **1,262** |
-| **`extreme/`** (Class 2) | Active stampede / panic dispersal / crowd surge, extreme density ($\ge 300$ heads/frame) | **134** | **1,315** |
-| **Total** | | **287 videos** | **4,733 photos** |
+See [report/methodology.md](report/methodology.md) for equations and architecture details, and [report/literaturereview.md](report/literaturereview.md) for the 2020–2024 research basis.
 
 ---
 
-## 3. Repository Structure
+## Datasets & Splits
+
+All public benchmark datasets are organized into disjoint `train/` and `test/` splits under `data/raw/{train,test}/{normal,moderate,extreme}/` (see [report/datacards.md](report/datacards.md) for full details).
+
+### By Benchmark Source
+
+| Source | Type | Count | Original URL |
+| :--- | :--- | ---: | :--- |
+| **UMN Unusual Crowd Activity (3 Scenes)** | Video (`.avi`) | 28 clips | https://mha.cs.umn.edu/Movies/Crowd-Activity-All.avi |
+| **UMN Courtyard / Mall** | Video (`.avi`) | 13 clips | https://mha.cs.umn.edu/Movies/AbnormalCrowdActivity-Mall.avi |
+| **Violent Flows (5-Fold)** | Video (`.avi`) | 246 clips | https://www.openu.ac.il/home/hassner/data/violentflows/ |
+| **CUHK Mall** | Photos (`.jpg`) | 2,000 photos | http://personal.ie.cuhk.edu.hk/~ccloy/files/datasets/mall_dataset.zip |
+| **ShanghaiTech (Part A & B)** | Photos (`.jpg`) | 1,198 photos | https://github.com/desenzhou/ShanghaiTechDataset |
+| **UCF-QNRF** | Photos (`.jpg`) | 1,535 photos | https://www.crcv.ucf.edu/data/ucf-qnrf/ |
+
+### By Severity Class & Split (`data/raw/manifest.json`)
+
+| Severity Class | Train Videos | Test Videos | Train Photos | Test Photos |
+| :--- | :---: | :---: | :---: | :---: |
+| **`normal`** (Class 0) | 65 | 15 | 898 | 1,258 |
+| **`moderate`** (Class 1) | 58 | 15 | 820 | 442 |
+| **`extreme`** (Class 2) | 109 | 25 | 983 | 332 |
+| **Total** | **232** | **55** | **2,701** | **2,032** |
+
+---
+
+## Current Results (3-Class Hybrid)
+
+Evaluated on the held-out test split with `training_and_testing/metrics.py` using `checkpoints/severity_3class_hybrid.pt` (`324,836` params) and `checkpoints/density_regressor_all.pt` (`75,009` params):
+
+| Metric | Value | Notes |
+| :--- | :---: | :--- |
+| **Train Accuracy** | `76.32%` | 228 video clips |
+| **Validation Accuracy** | `63.51%` | 74 video clips |
+| **Test Accuracy** | `61.43%` | 70 held-out video clips |
+| **Test Macro-F1** | `0.5577` | Normal `0.6667`, Moderate `0.3200`, Extreme `0.6866` |
+| **Extreme Class Recall** | `82.14%` | 23 / 28 extreme test clips detected |
+| **Density Regressor (Test)** | MAE `41.25` / RMSE `144.49` | Evaluated on held-out test photos |
+
+---
+
+## Repository Layout
 
 ```text
 StampedeDetection/
-├── README.md                             # Project overview, dataset provenance, and usage
+├── README.md                             # Project overview and usage
 ├── requirements.txt                      # Python dependencies
+├── checkpoints/                          # Trained model weights (.pt)
+│   ├── density_regressor_all.pt
+│   └── severity_3class_hybrid.pt
 ├── configs/
-│   ├── ablations.yaml                    # 16 architectural, feature, grid, depth & clip-length ablations
-│   └── default.yaml                      # Default model & training hyperparameters
+│   ├── default.yaml                      # Default model and training settings
+│   └── ablations.yaml                    # Ablation experiment configs
 ├── data/
-│   ├── processed/
-│   │   ├── normal/                       # images_counting.npz & videos_features.npz (80 videos)
-│   │   ├── moderate/                     # images_counting.npz & videos_features.npz (73 videos)
-│   │   └── extreme/                      # images_counting.npz & videos_features.npz (134 videos)
-│   └── raw/
-│       ├── normal/                       # Class 0: images/ (2,156) & videos/ (80)
-│       ├── moderate/                     # Class 1: images/ (1,262) & videos/ (73)
-│       ├── extreme/                      # Class 2: images/ (1,315) & videos/ (134)
-│       └── manifest.json                 # Inspected dataset manifest
+│   ├── README.md                         # Dataset download instructions
+│   ├── raw/{train,test}/{normal,moderate,extreme}/
+│   └── processed/{train,test}/{normal,moderate,extreme}/
 ├── report/
-│   ├── data_cards.md                     # Detailed dataset data cards
-│   ├── literature_review.md              # 2020+ peer-reviewed literature table with DOIs/arXiv IDs
-│   └── methodology.md                    # Formal mathematical & architectural methodology
-├── results/
-│   ├── checkpoints/                      # Trained from-scratch model weights (.pt)
-│   ├── figures/                          # Confusion matrices, curves, heatmaps & demo visuals
-│   ├── tables/                           # CSV & Markdown benchmark comparison tables
-│   ├── density_metrics.json              # Crowd density regressor evaluation (MAE=3.62, RMSE=4.38)
-│   ├── experiment_summary.json           # Consolidated multi-seed benchmark summary
-│   ├── main_experiments.json             # Full UMN-3Scenes, LOSO, Courtyard-Mall & Wilcoxon results
-│   ├── smoke_run.json                    # Verified end-to-end smoke test output
-│   └── weak_4class_results.json          # Secondary weak self-derived 4-class evaluation
+│   ├── architecture.png                  # Colorful Vaswani-style model architecture diagram
+│   ├── datacards.md                      # Dataset details and provenance
+│   ├── literaturereview.md               # 2020+ references and background
+│   └── methodology.md                    # Pipeline, features, and architecture
 ├── src/
-│   ├── datasets.py                       # Split leak guard, feature normalizer & clip dataset loaders
-│   ├── density.py                        # From-scratch crowd density regressor
-│   ├── evaluate.py                       # Binary/multi-class metrics, lead time & Wilcoxon test
-│   ├── features.py                       # 12 per-region spatio-temporal crowd dynamics formulas
-│   ├── flow.py                           # Farneback optical flow & direction encoding
-│   ├── infer.py                          # Video/image inference & self-contained synthetic demo
-│   ├── regions.py                        # GxG grid & position-velocity clustering
-│   ├── train.py                          # Staged training, cross-validation & ablation runner
-│   ├── visualize.py                      # Confusion matrices, curves, histograms & heatmap overlays
+│   ├── datasets.py                       # Split guard, normalizer, clip loaders
+│   ├── density.py                        # From-scratch crowd density CNN
+│   ├── evaluate.py                       # Metrics and statistical tests
+│   ├── features.py                       # 12 per-region crowd dynamics features
+│   ├── flow.py                           # Farneback optical flow encoding
+│   ├── infer.py                          # Inference and checkpoint loading
+│   ├── regions.py                        # Grid partitioning and K-means ablation
+│   ├── visualize.py                      # Plotting and heatmap utilities
 │   └── models/
-│       ├── cnn_lstm.py                   # Plain CNN-LSTM reference baseline
-│       ├── cnn_stem.py                   # 4-block Conv+GroupNorm+GELU region stem
-│       ├── hybrid.py                     # From-scratch Hybrid CNN-ViT-Temporal + Feature Branch model
-│       ├── temporal.py                   # Per-region LSTM / temporal attention aggregator
-│       └── vit.py                        # Factorized Space-Time Vision Transformer
-└── tests/
-    ├── test.py                           # End-to-end checkpoint evaluation (falls back to synthetic demo if data/raw is absent)
-    ├── test_architecture.py              # Pytest suite for models, physics features, splits & checkpoints
-    └── test_no_pretrained.py             # Pytest verification of zero pretrained weights
+│       ├── cnn_stem.py                   # 4-block convolutional token stem
+│       ├── vit.py                        # Factorized Space-Time ViT
+│       ├── temporal.py                   # Per-region LSTM / attention aggregator
+│       └── hybrid.py                     # 3-Class HybridStampedeModel
+└── training_and_testing/
+    ├── train.py                          # Training pipeline (--stage severity)
+    ├── test.py                           # Architecture & perturbation stress test
+    ├── metrics.py                        # Evaluation, metrics, and plots
+    └── results/
+        ├── graphs/                       # Accuracy and loss charts
+        ├── metrics/                      # JSON metrics and classification report
+        └── visualizations/               # Confusion matrix, density, and risk heatmaps
 ```
 
 ---
 
-## 4. Quickstart & Commands
+## Quickstart
 
 ```powershell
-# 1. Run unit & architecture verification tests (no external dataset required)
-python -m pytest -v
+# 1. Run the 60-photo architecture and gradient stress test
+python -B training_and_testing/test.py
 
-# 2. Run self-contained demo inference with trained checkpoints (or real evaluation if data.zip is extracted)
-python -m src.infer --demo
-python tests/test.py
+# 2. Evaluate the trained model and regenerate metrics, graphs, and heatmaps
+python -B training_and_testing/metrics.py
 
-# 3. Run staged training, evaluation, ablations, and figure generation (requires data.zip from data/README.md)
-python -u -m src.train --stage smoke
-python -u -m src.train --stage main
-python -u -m src.train --stage ablations
-python -u -m src.train --stage figures
+# 3. Retrain both models from scratch on data/processed/train/
+python -B -u training_and_testing/train.py --stage severity
 ```
-

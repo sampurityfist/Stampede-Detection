@@ -14,5 +14,5 @@ data/processed/
 data.zip
 
 # Ignore large video renders
-results/figures/*.avi
+training_and_testing/results/figures/*.avi
 
