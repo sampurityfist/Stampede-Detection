@@ -1,0 +1,36 @@
+{
+  "mode": "SYNTHETIC_CROWD_TRANSITION_DEMO",
+  "num_raw_frames": 140,
+  "onset_frame": 84,
+  "num_evaluated_clips": 14,
+  "min_risk_prob": 0.053,
+  "max_risk_prob": 0.9575,
+  "mean_pred_head_count": 44.21,
+  "lead_time": {
+    "has_clear_onset": true,
+    "detected": true,
+    "onset_frame": 86,
+    "first_alarm_frame": 54,
+    "lead_time_frames": 32,
+    "lead_time_seconds": 1.0667
+  },
+  "final_features_mean": {
+    "speed": 2.03503,
+    "direction": 0.20781,
+    "acceleration": 0.34015,
+    "density": 0.00646,
+    "divergence": 0.0163,
+    "entropy": 1.01714,
+    "delta_a": 1.0391,
+    "delta_rho": 0.00015,
+    "delta_H": -0.04591,
+    "delta_P": 0.00463,
+    "R_app": -0.09642,
+    "V_rel": 1.42507
+  },
+  "outputs": {
+    "heatmap_contact_sheet": "results\\figures\\demo_heatmap_contact_sheet.png",
+    "risk_timeline": "results\\figures\\demo_risk_timeline.png",
+    "heatmap_video": "results\\figures\\demo_risk_heatmap_overlay.avi"
+  }
+}
