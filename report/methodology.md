@@ -78,13 +78,13 @@ For every frame $t$ and grid cell $R_{r,c}$ ($49$ cells per frame), we compute $
 **Speed, Direction, and Acceleration:**
 
 $$
-s_{r,c}^{(t)} = \frac{1}{|R_{r,c}|} \sum_{(x,y) \in R_{r,c}} \sqrt{v_x^2 + v_y^2}, \qquad \bar{\theta}_{r,c}^{(t)} = \operatorname{atan2}(\bar{v}_y, \bar{v}_x), \qquad a_{r,c}^{(t)} = s_{r,c}^{(t)} - s_{r,c}^{(t-1)}
+s_{r,c}^{(t)} = \frac{1}{|R_{r,c}|} \sum_{(x,y) \in R_{r,c}} \sqrt{v_x^2 + v_y^2}, \qquad \bar{\theta}_{r,c}^{(t)} = \mathrm{atan2}(\bar{v}_y, \bar{v}_x), \qquad a_{r,c}^{(t)} = s_{r,c}^{(t)} - s_{r,c}^{(t-1)}
 $$
 
 **Density, Divergence, and 8-Bin Direction Entropy** (active pixels $v_{\text{mag}} \ge 10^{-3}$):
 
 $$
-\rho_{r,c}^{(t)} = \frac{1}{|R_{r,c}|} \sum_{(x,y) \in R_{r,c}} D_t(x,y), \qquad \operatorname{div}_{r,c}^{(t)} = \frac{1}{|R_{r,c}|} \sum_{(x,y) \in R_{r,c}} \left(\frac{\partial v_x}{\partial x} + \frac{\partial v_y}{\partial y}\right)
+\rho_{r,c}^{(t)} = \frac{1}{|R_{r,c}|} \sum_{(x,y) \in R_{r,c}} D_t(x,y), \qquad \mathrm{div}_{r,c}^{(t)} = \frac{1}{|R_{r,c}|} \sum_{(x,y) \in R_{r,c}} \left(\frac{\partial v_x}{\partial x} + \frac{\partial v_y}{\partial y}\right)
 $$
 
 $$
@@ -94,7 +94,7 @@ $$
 **Crowd-Pressure Proxy and Temporal Differences:**
 
 $$
-P_{r,c}^{(t)} = \rho_{r,c}^{(t)} \cdot \left(\operatorname{Var}(v_x) + \operatorname{Var}(v_y)\right)
+P_{r,c}^{(t)} = \rho_{r,c}^{(t)} \cdot \left(\mathrm{Var}(v_x) + \mathrm{Var}(v_y)\right)
 $$
 
 $$
