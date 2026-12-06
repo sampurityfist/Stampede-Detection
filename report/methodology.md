@@ -103,7 +103,7 @@ $$
 
 Note: $P$ is a kinematic proxy inspired by granular gas theory, not physical contact stress in $\text{N/m}^2$.
 
-**Neighbor Interaction** (over 4-connected neighbors $b \in \mathcal{N}(a)$):
+**Neighbor Interaction** (for each 4-connected neighbor pair):
 
 $$
 \mathbf{C}_a^{(t)} = \mathbf{C}_{a,0} + \mathbf{V}_a^{(t)}, \qquad D_{ab}^{(t)} = \lVert \mathbf{C}_a^{(t)} - \mathbf{C}_b^{(t)} \rVert_2
