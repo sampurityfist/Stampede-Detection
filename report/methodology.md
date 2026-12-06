@@ -75,19 +75,43 @@ For every frame $t$ and grid cell $R_{r,c}$ ($49$ cells per frame), we compute $
 
 ### Core Equations
 
-- **Speed, Direction, Acceleration:**
-  $$s_{r,c}^{(t)} = \frac{1}{|R_{r,c}|} \sum_{(x,y) \in R_{r,c}} \sqrt{v_x^2 + v_y^2}, \qquad \bar{\theta}_{r,c}^{(t)} = \text{atan2}(\bar{v}_y, \bar{v}_x), \qquad a_{r,c}^{(t)} = s_{r,c}^{(t)} - s_{r,c}^{(t-1)}$$
+**Speed, Direction, and Acceleration:**
 
-- **Density, Divergence, and 8-Bin Direction Entropy** (active pixels $v_{\text{mag}} \ge 10^{-3}$):
-  $$\rho_{r,c}^{(t)} = \frac{1}{|R_{r,c}|} \sum_{(x,y) \in R_{r,c}} D_t(x,y), \qquad \text{div}_{r,c}^{(t)} = \frac{1}{|R_{r,c}|} \sum_{(x,y) \in R_{r,c}} \left(\frac{\partial v_x}{\partial x} + \frac{\partial v_y}{\partial y}\right), \qquad H_{r,c}^{(t)} = -\sum_{b=1}^{8} p_b \log_2(p_b + \varepsilon)$$
+$$
+s_{r,c}^{(t)} = \frac{1}{|R_{r,c}|} \sum_{(x,y) \in R_{r,c}} \sqrt{v_x^2 + v_y^2}, \qquad \bar{\theta}_{r,c}^{(t)} = \operatorname{atan2}(\bar{v}_y, \bar{v}_x), \qquad a_{r,c}^{(t)} = s_{r,c}^{(t)} - s_{r,c}^{(t-1)}
+$$
 
-- **Crowd-Pressure Proxy & Temporal Differences:**
-  $$P_{r,c}^{(t)} = \rho_{r,c}^{(t)} \cdot \left(\text{Var}(v_x) + \text{Var}(v_y)\right)$$
-  $$\Delta a = a^{(t)} - a^{(t-1)}, \quad \Delta \rho = \rho^{(t)} - \rho^{(t-1)}, \quad \Delta H = H^{(t)} - H^{(t-1)}, \quad \Delta P = P^{(t)} - P^{(t-1)}$$
-  *(Note: $P$ is a kinematic proxy inspired by granular gas theory, not physical contact stress in $\text{N/m}^2$.)*
+**Density, Divergence, and 8-Bin Direction Entropy** (active pixels $v_{\text{mag}} \ge 10^{-3}$):
 
-- **Neighbor Interaction** (over 4-connected neighbors $b \in \mathcal{N}(a)$ with displaced centroids $\mathbf{C}_a^{(t)} = \mathbf{C}_{a,0} + \mathbf{V}_a^{(t)}$ and distance $D_{ab}^{(t)} = \|\mathbf{C}_a^{(t)} - \mathbf{C}_b^{(t)}\|_2$):
-  $$V_{\text{rel}}(a, t) = \frac{1}{|\mathcal{N}(a)|} \sum_{b \in \mathcal{N}(a)} \|\mathbf{V}_a^{(t)} - \mathbf{V}_b^{(t)}\|_2, \qquad R_{\text{app}}(a, t) = \frac{1}{|\mathcal{N}(a)|} \sum_{b \in \mathcal{N}(a)} \left(D_{ab}^{(t-1)} - D_{ab}^{(t)}\right)$$
+$$
+\rho_{r,c}^{(t)} = \frac{1}{|R_{r,c}|} \sum_{(x,y) \in R_{r,c}} D_t(x,y), \qquad \operatorname{div}_{r,c}^{(t)} = \frac{1}{|R_{r,c}|} \sum_{(x,y) \in R_{r,c}} \left(\frac{\partial v_x}{\partial x} + \frac{\partial v_y}{\partial y}\right)
+$$
+
+$$
+H_{r,c}^{(t)} = -\sum_{b=1}^{8} p_b \log_2(p_b + \varepsilon)
+$$
+
+**Crowd-Pressure Proxy and Temporal Differences:**
+
+$$
+P_{r,c}^{(t)} = \rho_{r,c}^{(t)} \cdot \left(\operatorname{Var}(v_x) + \operatorname{Var}(v_y)\right)
+$$
+
+$$
+\Delta a = a^{(t)} - a^{(t-1)}, \quad \Delta \rho = \rho^{(t)} - \rho^{(t-1)}, \quad \Delta H = H^{(t)} - H^{(t-1)}, \quad \Delta P = P^{(t)} - P^{(t-1)}
+$$
+
+Note: $P$ is a kinematic proxy inspired by granular gas theory, not physical contact stress in $\text{N/m}^2$.
+
+**Neighbor Interaction** (over 4-connected neighbors $b \in \mathcal{N}(a)$):
+
+$$
+\mathbf{C}_a^{(t)} = \mathbf{C}_{a,0} + \mathbf{V}_a^{(t)}, \qquad D_{ab}^{(t)} = \lVert \mathbf{C}_a^{(t)} - \mathbf{C}_b^{(t)} \rVert_2
+$$
+
+$$
+V_{\text{rel}}(a, t) = \frac{1}{|\mathcal{N}(a)|} \sum_{b \in \mathcal{N}(a)} \lVert \mathbf{V}_a^{(t)} - \mathbf{V}_b^{(t)} \rVert_2, \qquad R_{\text{app}}(a, t) = \frac{1}{|\mathcal{N}(a)|} \sum_{b \in \mathcal{N}(a)} \left(D_{ab}^{(t-1)} - D_{ab}^{(t)}\right)
+$$
 
 ---
 
