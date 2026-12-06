@@ -106,6 +106,7 @@ StampedeDetection/
     ├── train.py                          # Training pipeline (--stage severity)
     ├── test.py                           # Architecture & perturbation stress test
     ├── metrics.py                        # Evaluation, metrics, and plots
+    ├── check.py                          # Random test-photo Original vs. Predicted check
     └── results/
         ├── graphs/                       # Accuracy and loss charts
         ├── metrics/                      # JSON metrics and classification report
@@ -123,6 +124,9 @@ python -B training_and_testing/test.py
 # 2. Evaluate the trained model and regenerate metrics, graphs, and heatmaps
 python -B training_and_testing/metrics.py
 
-# 3. Retrain both models from scratch on data/processed/train/
+# 3. Check random test photos (Original vs. Predicted class)
+python -B training_and_testing/check.py --num 6
+
+# 4. Retrain both models from scratch on data/processed/train/
 python -B -u training_and_testing/train.py --stage severity
 ```

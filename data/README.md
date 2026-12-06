@@ -2,7 +2,7 @@
 
 Raw videos/images (~4.7 GB) and preprocessed `.npz` feature caches (~944 MB) exceed GitHub's 100 MB file limit and are hosted externally on Google Drive.
 
-- **Google Drive Link:** https://drive.google.com/file/d/1-HWEngs0AZsXmtQV8ByWwi5Qlzvbibm0/view?usp=sharing
+- **Google Drive Link:** https://drive.google.com/file/d/1-ojM4C6dtHvIKrlqungoP3CAev8YgvjO/view?usp=sharing
 
 ## Setup Instructions
 1. Download the `data.zip` archive from the Google Drive link above.
