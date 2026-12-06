@@ -24,11 +24,11 @@ import yaml
 
 from src.datasets import FeatureNormalizer
 from src.density import ScratchDensityRegressor, infer_video_density_maps
-from src.evaluate import compute_video_lead_time
+from training_and_testing.evaluate import compute_video_lead_time
 from src.features import FEATURE_NAMES, extract_clip_region_features
 from src.flow import compute_clip_flow_sequence, flow_to_mag_sincos
 from src.models import HybridStampedeModel
-from src.visualize import render_risk_heatmap_overlays
+from training_and_testing.visualize import render_risk_heatmap_overlays
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 RESULTS_DIR = REPO_ROOT / "training_and_testing" / "results"

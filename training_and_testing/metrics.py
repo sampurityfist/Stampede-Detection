@@ -43,7 +43,7 @@ from src.flow import compute_farneback_flow, flow_to_mag_sincos
 from src.infer import RESULTS_DIR, load_config_and_models
 from training_and_testing.train import PROC_DIR, RAW_DIR, predict_dataset
 
-# Restore an interactive backend after src.infer pulls in src.visualize (which sets Agg).
+# Restore an interactive backend after src.infer pulls in training_and_testing.visualize (which sets Agg).
 if os.environ.get("HEADLESS_TEST") != "1":
     for backend_name in ("QtAgg", "TkAgg"):
         try:

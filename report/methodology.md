@@ -34,7 +34,7 @@ $$
 v_{\text{mag}} = \sqrt{v_x^2 + v_y^2}, \qquad \sin\theta = \frac{v_y}{\max(v_{\text{mag}}, \varepsilon)}, \qquad \cos\theta = \frac{v_x}{\max(v_{\text{mag}}, \varepsilon)}
 $$
 
-During horizontal flip augmentation, $v_x$ and $\cos\theta$ are negated to keep motion direction physically consistent. A weight-free block-matching estimator is also included in `src/flow.py` for diagnostic comparison.
+During horizontal flip augmentation, $v_x$ and $\cos\theta$ are negated to keep motion direction physically consistent.
 
 ### 2.2 From-Scratch Crowd Density Regressor (`src/density.py`)
 
@@ -54,7 +54,7 @@ $$
 
 ## 3. The 12 Per-Region Crowd Dynamics Features (`src/features.py`)
 
-For every frame $t$ and grid cell $R_{r,c}$ ($49$ cells per frame), we compute $12$ physical crowd dynamics features. An optional ablation in `src/regions.py` replaces the fixed grid with K-means clustering on $[y/H, x/W, \alpha v_y, \alpha v_x]$.
+For every frame $t$ and grid cell $R_{r,c}$ ($49$ cells per frame), we compute $12$ physical crowd dynamics features.
 
 ### Summary Table
 
@@ -103,9 +103,6 @@ For every frame $t$ and grid cell $R_{r,c}$ ($49$ cells per frame), we compute $
 5. **Dual Prediction Heads:**
    - **Spatial Risk Head:** Predicts a risk probability $\hat{M}_{r,c} = \sigma(\text{MLP}(\mathbf{z}_{r,c}))$ for each of the $49$ cells.
    - **Clip Classification Head:** Concatenates spatial mean and spatial max of $\mathbf{z}_{r,c}$ to predict the 3-class logits.
-
-### Controlled Global Baseline
-To measure the value of per-region dynamics, the Global Baseline uses the exact same model, seed, optimizer, and splits, but replaces regional features with frame-wide averages and zeroes out the $6$ temporal-derivative and neighbor-interaction channels (`to_global_baseline_features` in `src/datasets.py`).
 
 ---
 

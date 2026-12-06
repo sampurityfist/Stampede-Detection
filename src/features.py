@@ -19,7 +19,6 @@ from __future__ import annotations
 import numpy as np
 
 from src.regions import (
-    cluster_position_velocity_regions,
     get_grid_centroids,
     get_grid_neighbors,
     get_grid_slices,
@@ -236,11 +235,7 @@ def extract_clip_region_features(
         flow_frame = raw_flows[frame_idx]
         density_frame = density_maps[frame_idx]
         divergence_frame = compute_flow_divergence(flow_frame)
-        label_map = (
-            cluster_position_velocity_regions(flow_frame, grid_size=grid_size)
-            if region_mode == "cluster"
-            else None
-        )
+        label_map = None
 
         for row_idx in range(grid_size):
             for col_idx in range(grid_size):
@@ -303,30 +298,4 @@ def extract_clip_region_features(
         ],
         axis=-1,
     ).astype(np.float32)
-
-
-def to_global_baseline_features(region_features: np.ndarray) -> np.ndarray:
-    """Convert per-region spatio-temporal features (..., G, G, 12) to global instantaneous baseline.
-
-    Replaces spatial grid variation with scene-wide spatial averages for instantaneous features
-    [speed, direction, acceleration, density, divergence, entropy] and zeros out all
-    temporal difference and inter-region interaction features [delta_a, delta_rho, delta_H,
-    delta_P, R_app, V_rel].
-    """
-    global_feats = np.zeros_like(region_features, dtype=np.float32)
-    # Average over the (G, G) spatial axes (-3, -2) for instantaneous indices 0..5
-    inst_mean = np.mean(region_features[..., :6], axis=(-3, -2), keepdims=True)
-    global_feats[..., :6] = np.broadcast_to(inst_mean, region_features[..., :6].shape)
-    return global_feats
-
-
-def mask_ablation_features(region_features: np.ndarray, drop_names: list[str]) -> np.ndarray:
-    """Zero out specified feature channels by name for feature ablation experiments."""
-    out = region_features.copy()
-    for name in drop_names:
-        if name not in FEATURE_NAMES:
-            raise ValueError(f"Unknown feature name '{name}'. Valid: {FEATURE_NAMES}")
-        idx = FEATURE_NAMES.index(name)
-        out[..., idx] = 0.0
-    return out
 

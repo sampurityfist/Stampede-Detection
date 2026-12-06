@@ -77,8 +77,7 @@ StampedeDetection/
 │   ├── density_regressor_all.pt
 │   └── severity_3class_hybrid.pt
 ├── configs/
-│   ├── default.yaml                      # Default model and training settings
-│   └── ablations.yaml                    # Ablation experiment configs
+│   └── default.yaml                      # Default model and training settings
 ├── data/
 │   ├── README.md                         # Dataset download instructions
 │   ├── raw/{train,test}/{normal,moderate,extreme}/
@@ -91,12 +90,10 @@ StampedeDetection/
 ├── src/
 │   ├── datasets.py                       # Split guard, normalizer, clip loaders
 │   ├── density.py                        # From-scratch crowd density CNN
-│   ├── evaluate.py                       # Metrics and statistical tests
 │   ├── features.py                       # 12 per-region crowd dynamics features
 │   ├── flow.py                           # Farneback optical flow encoding
 │   ├── infer.py                          # Inference and checkpoint loading
-│   ├── regions.py                        # Grid partitioning and K-means ablation
-│   ├── visualize.py                      # Plotting and heatmap utilities
+│   ├── regions.py                        # 7x7 spatial grid partitioning and neighbors
 │   └── models/
 │       ├── cnn_stem.py                   # 4-block convolutional token stem
 │       ├── vit.py                        # Factorized Space-Time ViT
@@ -107,6 +104,8 @@ StampedeDetection/
     ├── test.py                           # Architecture & perturbation stress test
     ├── metrics.py                        # Evaluation, metrics, and plots
     ├── check.py                          # Random test-photo Original vs. Predicted check
+    ├── evaluate.py                       # Metrics and statistical tests
+    ├── visualize.py                      # Plotting and heatmap utilities
     └── results/
         ├── graphs/                       # Accuracy and loss charts
         ├── metrics/                      # JSON metrics and classification report
