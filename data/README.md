@@ -1,7 +1,6 @@
 # Dataset Download (Google Drive)
 
-Raw videos/images (~4.7 GB) and preprocessed `.npz` feature caches (~944 MB) exceed GitHub's 100 MB file limit and are hosted externally on Google Drive.
-
+Raw videos/images (~4.7 GB) and preprocessed `.npz` feature caches (~944 MB)
 - **Google Drive Link:** https://drive.google.com/file/d/1-ojM4C6dtHvIKrlqungoP3CAev8YgvjO/view?usp=sharing
 
 ## Setup Instructions
