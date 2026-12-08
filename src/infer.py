@@ -1,11 +1,9 @@
-"""Inference and self-contained synthetic demo pipeline for Hybrid Stampede Detection.
+"""Inference pipeline for Hybrid Stampede Detection.
 
 Runs the trained from-scratch ScratchDensityRegressor + Farneback Optical Flow +
 12 per-region crowd dynamics parameters + trained HybridStampedeModel on:
-  - A real surveillance video file (`--video path/to/video.avi`)
-  - A static crowd image (`--image path/to/image.jpg`)
-  - A self-contained synthetic crowd transition demo (`--demo`) when the 5.6 GB
-    external dataset archive has not been downloaded.
+  - A surveillance video file (`python -B -m src.infer --video path/to/video.avi`)
+  - A static crowd image (`python -B -m src.infer --image path/to/image.jpg`)
 """
 from __future__ import annotations
 
@@ -24,16 +22,16 @@ import yaml
 
 from src.datasets import FeatureNormalizer
 from src.density import ScratchDensityRegressor, infer_video_density_maps
-from training_and_testing.evaluate import compute_video_lead_time
 from src.features import FEATURE_NAMES, extract_clip_region_features
 from src.flow import compute_clip_flow_sequence, flow_to_mag_sincos
 from src.models import HybridStampedeModel
-from training_and_testing.visualize import render_risk_heatmap_overlays
+from src.visualize import blend_live_thermal_overlay, render_risk_heatmap_overlays
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-RESULTS_DIR = REPO_ROOT / "training_and_testing" / "results"
+RESULTS_DIR = REPO_ROOT / "results"
 CKPT_DIR = REPO_ROOT / "checkpoints"
 FIG_DIR = RESULTS_DIR / "figures"
+SEVERITY_CLASSES = ("normal", "moderate", "extreme")
 
 
 def _load_hybrid_checkpoint(
@@ -86,87 +84,6 @@ def load_config_and_models(
 
     main_model = _load_hybrid_checkpoint(model_cfg, main_ckpt, device)
     return cfg, density_model, main_model, None
-
-
-def generate_synthetic_crowd_video(
-    num_frames: int = 120,
-    height: int = 198,
-    width: int = 320,
-    seed: int = 42,
-) -> tuple[list[np.ndarray], np.ndarray, int]:
-    """Synthesize a 3-phase crowd surveillance video (Normal -> Moderate buildup -> Extreme surge).
-
-    Used strictly for self-contained pipeline verification and demo visualization when
-    the 5.6 GB Google Drive benchmark dataset is not locally present.
-    """
-    rng = np.random.default_rng(seed)
-    onset_frame = int(num_frames * 0.60)
-    buildup_start = int(num_frames * 0.35)
-
-    n_people = 45
-    pos = np.column_stack([
-        rng.uniform(25, width - 25, size=n_people),
-        rng.uniform(25, height - 25, size=n_people),
-    ])
-    # Calm uniform horizontal corridor walking initially
-    vel = np.column_stack([
-        rng.uniform(0.6, 1.3, size=n_people),
-        rng.uniform(-0.25, 0.25, size=n_people),
-    ])
-    radii = rng.integers(3, 6, size=n_people)
-    shades = rng.integers(150, 240, size=(n_people, 3))
-
-    # Background floor grid texture
-    bg = np.full((height, width, 3), 52, dtype=np.uint8)
-    for y in range(0, height, 24):
-        cv2.line(bg, (0, y), (width, y), (64, 64, 64), 1)
-    for x in range(0, width, 24):
-        cv2.line(bg, (x, 0), (x, height), (64, 64, 64), 1)
-
-    target_corner = np.array([width * 0.65, height * 0.50])
-    frames: list[np.ndarray] = []
-    labels = np.zeros(num_frames, dtype=np.int64)
-
-    for frame_idx in range(num_frames):
-        if frame_idx >= onset_frame:
-            labels[frame_idx] = 1
-            to_target = target_corner - pos
-            dist = np.linalg.norm(to_target, axis=1, keepdims=True) + 1e-4
-            radial_dir = to_target / dist
-            tangential = np.column_stack([-radial_dir[:, 1], radial_dir[:, 0]])
-            burst = rng.normal(0.0, 3.0, size=(n_people, 2))
-            vel = 0.5 * vel + 1.8 * tangential - 1.2 * radial_dir * (dist < 40) + burst
-            speed_cap = 7.5
-        elif frame_idx >= buildup_start:
-            to_target = target_corner - pos
-            dist = np.linalg.norm(to_target, axis=1, keepdims=True) + 1e-4
-            vel = 0.85 * vel + 0.45 * (to_target / dist) + rng.normal(0.0, 0.55, size=(n_people, 2))
-            speed_cap = 3.2
-        else:
-            vel += rng.normal(0.0, 0.08, size=(n_people, 2))
-            speed_cap = 1.6
-
-        speeds = np.linalg.norm(vel, axis=1, keepdims=True)
-        vel = np.where(speeds > speed_cap, vel * (speed_cap / np.maximum(speeds, 1e-6)), vel)
-        pos += vel
-
-        pos[:, 0] = np.clip(pos[:, 0], 10, width - 10)
-        pos[:, 1] = np.clip(pos[:, 1], 10, height - 10)
-        hit_x = (pos[:, 0] <= 11) | (pos[:, 0] >= width - 11)
-        hit_y = (pos[:, 1] <= 11) | (pos[:, 1] >= height - 11)
-        vel[hit_x, 0] *= -0.8
-        vel[hit_y, 1] *= -0.8
-
-        frame = bg.copy()
-        for person_idx in range(n_people):
-            center_x, center_y = int(round(pos[person_idx, 0])), int(round(pos[person_idx, 1]))
-            radius = int(radii[person_idx])
-            head_color = tuple(int(channel) for channel in shades[person_idx])
-            cv2.circle(frame, (center_x, center_y + radius), radius + 1, (35, 35, 35), -1)  # torso shadow
-            cv2.circle(frame, (center_x, center_y), radius, head_color, -1)  # head
-        frames.append(frame)
-
-    return frames, labels, onset_frame
 
 
 def _sample_video_frames(
@@ -249,10 +166,13 @@ def run_video_inference(
     visual_all = np.concatenate([enc_flow, dmaps[..., None]], axis=-1).transpose(0, 3, 1, 2)
 
     clip_probs: list[float] = []
+    class_probs_list: list[list[float]] = []
+    pred_classes: list[str] = []
     region_maps: list[np.ndarray] = []
     end_frames: list[int] = []
     end_labels: list[int] = []
     end_bgr: list[np.ndarray] = []
+    end_dmaps: list[np.ndarray] = []
     attn_peaks: list[float] = []
     mean_speeds: list[float] = []
     mean_entropies: list[float] = []
@@ -274,32 +194,41 @@ def run_video_inference(
             attn = out["cluster_attn_map"][0, -1].cpu().numpy()
 
         end_idx = end - 1
-        clip_probs.append(float(probs[1]))
+        abnormal_risk = float(1.0 - probs[0]) if len(probs) >= 3 else float(probs[1])
+        clip_probs.append(abnormal_risk)
+        class_probs_list.append([round(float(p), 4) for p in probs])
+        pred_classes.append(SEVERITY_CLASSES[int(np.argmax(probs))] if len(probs) == 3 else ("risk" if probs[1] >= 0.5 else "normal"))
         region_maps.append(region_map)
         end_frames.append(sampled_indices[end_idx])
         end_labels.append(sampled_labels[end_idx])
         end_bgr.append(bgr_arr[end_idx])
+        end_dmaps.append(dmaps[end_idx])
         attn_peaks.append(float(np.mean(np.max(attn, axis=-1))))
         mean_speeds.append(float(np.mean(reg_feats_full[end_idx, :, :, 0])))
         mean_entropies.append(float(np.mean(reg_feats_full[end_idx, :, :, 5])))
         mean_pressures.append(float(np.mean(reg_feats_full[end_idx, :, :, 9])))
         mean_counts.append(float(np.sum(dmaps[end_idx])))
 
-    lead_info = (
-        compute_video_lead_time(
-            np.array(end_frames), np.array(end_labels), np.array(clip_probs), threshold=0.5, fps=fps
-        )
-        if frame_labels is not None
-        else {"has_clear_onset": False}
-    )
+    lead_info = {"has_clear_onset": False}
+
+    mean_class_probs = np.mean(np.array(class_probs_list, dtype=np.float64), axis=0) if class_probs_list else np.zeros(3)
+    overall_class = SEVERITY_CLASSES[int(np.argmax(mean_class_probs))] if len(mean_class_probs) == 3 else "unknown"
 
     return {
         "num_clips": len(clip_probs),
         "end_frames": end_frames,
         "end_labels": end_labels,
         "clip_probs": clip_probs,
+        "class_probs": class_probs_list,
+        "pred_classes": pred_classes,
+        "overall_pred_class": overall_class,
+        "mean_class_probs": {
+            SEVERITY_CLASSES[i]: round(float(mean_class_probs[i]), 4)
+            for i in range(min(len(mean_class_probs), len(SEVERITY_CLASSES)))
+        },
         "region_maps": region_maps,
         "end_bgr": end_bgr,
+        "end_density_maps": end_dmaps,
         "attn_peaks": attn_peaks,
         "mean_speeds": mean_speeds,
         "mean_entropies": mean_entropies,
@@ -310,89 +239,6 @@ def run_video_inference(
             name: round(float(np.mean(reg_feats_full[-1, :, :, idx])), 5) for idx, name in enumerate(FEATURE_NAMES)
         },
     }
-
-
-def plot_demo_risk_timeline(infer_res: dict[str, Any], onset_frame: int | None, out_path: Path) -> None:
-    """Plot clip risk probability, mean speed, and motion entropy over time."""
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    frames = infer_res["end_frames"]
-    probs = infer_res["clip_probs"]
-    speeds = infer_res["mean_speeds"]
-    entropies = infer_res["mean_entropies"]
-
-    fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(10, 6), dpi=150, sharex=True)
-    ax1.plot(frames, probs, marker="o", linewidth=2, color="#d9534f", label="Predicted Stampede Risk Prob")
-    ax1.axhline(0.5, color="black", linestyle="--", linewidth=1, label="Decision Threshold (0.5)")
-    if onset_frame is not None:
-        ax1.axvline(onset_frame, color="#2980b9", linestyle="-.", linewidth=1.8, label=f"GT Onset Frame ({onset_frame})")
-    ax1.set_ylim(-0.05, 1.05)
-    ax1.set_ylabel("Risk Probability")
-    ax1.set_title("Hybrid Stampede Model: Temporal Risk & Crowd Motion Timeline (Synthetic Demo)", fontweight="bold")
-    ax1.grid(True, linestyle="--", alpha=0.4)
-    ax1.legend(loc="upper left", fontsize=8.5)
-
-    ax2.plot(frames, speeds, marker="s", markersize=4, color="#27ae60", label="Mean Region Speed (px/frame)")
-    ax2_r = ax2.twinx()
-    ax2_r.plot(frames, entropies, marker="^", markersize=4, color="#8e44ad", linestyle="--", label="Motion Entropy H (bits)")
-    if onset_frame is not None:
-        ax2.axvline(onset_frame, color="#2980b9", linestyle="-.", linewidth=1.5)
-    ax2.set_xlabel("Frame Index")
-    ax2.set_ylabel("Mean Speed (px/frame)", color="#27ae60")
-    ax2_r.set_ylabel("Direction Entropy (bits)", color="#8e44ad")
-    ax2.grid(True, linestyle="--", alpha=0.4)
-    lines1, labels1 = ax2.get_legend_handles_labels()
-    lines2, labels2 = ax2_r.get_legend_handles_labels()
-    ax2.legend(lines1 + lines2, labels1 + labels2, loc="upper left", fontsize=8.5)
-
-    fig.tight_layout()
-    fig.savefig(out_path, bbox_inches="tight")
-    plt.close(fig)
-
-
-def run_demo() -> dict[str, Any]:
-    """Run self-contained synthetic crowd transition demo using trained checkpoints."""
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    cfg, density_model, main_model, _ = load_config_and_models(device)
-
-    frames, labels, onset_frame = generate_synthetic_crowd_video(num_frames=140, seed=42)
-    res = run_video_inference(frames, cfg, density_model, main_model, frame_labels=labels, fps=30.0, device=device)
-
-    avi_path = FIG_DIR / "demo_risk_heatmap_overlay.avi"
-    contact_path = FIG_DIR / "demo_heatmap_contact_sheet.png"
-    timeline_path = FIG_DIR / "demo_risk_timeline.png"
-
-    render_risk_heatmap_overlays(
-        frames_bgr=res["end_bgr"],
-        region_maps=res["region_maps"],
-        frame_indices=res["end_frames"],
-        gt_labels=res["end_labels"],
-        clip_probs=res["clip_probs"],
-        onset_frame=onset_frame,
-        out_avi_path=avi_path,
-        out_contact_png_path=contact_path,
-        fps=8.0,
-    )
-    plot_demo_risk_timeline(res, onset_frame, timeline_path)
-
-    summary = {
-        "mode": "SYNTHETIC_CROWD_TRANSITION_DEMO",
-        "num_raw_frames": len(frames),
-        "onset_frame": onset_frame,
-        "num_evaluated_clips": res["num_clips"],
-        "min_risk_prob": round(float(min(res["clip_probs"])), 4),
-        "max_risk_prob": round(float(max(res["clip_probs"])), 4),
-        "mean_pred_head_count": round(float(np.mean(res["mean_counts"])), 2),
-        "lead_time": res["lead_time"],
-        "final_features_mean": res["final_features_mean"],
-        "outputs": {
-            "heatmap_contact_sheet": str(contact_path.relative_to(REPO_ROOT)),
-            "risk_timeline": str(timeline_path.relative_to(REPO_ROOT)),
-            "heatmap_video": str(avi_path.relative_to(REPO_ROOT)),
-        },
-    }
-    RESULTS_DIR.mkdir(parents=True, exist_ok=True)
-    (RESULTS_DIR / "demo_inference.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
-    return summary
 
 
 def _run_video_file_inference(
@@ -421,15 +267,19 @@ def _run_video_file_inference(
         frames_bgr=result["end_bgr"],
         region_maps=result["region_maps"],
         frame_indices=result["end_frames"],
-        gt_labels=result["end_labels"],
+        gt_labels=None,
+        pred_labels=result["pred_classes"],
+        density_maps=result["end_density_maps"],
         clip_probs=result["clip_probs"],
         onset_frame=None,
         out_avi_path=FIG_DIR / f"infer_{stem}_overlay.avi",
         out_contact_png_path=FIG_DIR / f"infer_{stem}_contact_sheet.png",
         fps=min(fps, 15.0),
     )
+    probs_str = ", ".join(f"{k}={v:.3f}" for k, v in result["mean_class_probs"].items())
     print(
         f"[infer] Video '{video_path.name}': {result['num_clips']} clips | "
+        f"Predicted: {result['overall_pred_class'].upper()} ({probs_str}) | "
         f"max_risk={max(result['clip_probs']):.4f} | mean_count={np.mean(result['mean_counts']):.1f}"
     )
 
@@ -459,9 +309,7 @@ def _run_single_image_inference(
     orig_h, orig_w = rgb_orig.shape[:2]
 
     region_map = np.clip(result["region_maps"][-1], 0.0, 1.0).astype(np.float32)
-    heat_u8 = np.uint8(255 * cv2.resize(region_map, (orig_w, orig_h), interpolation=cv2.INTER_CUBIC))
-    heat_rgb = cv2.cvtColor(cv2.applyColorMap(heat_u8, cv2.COLORMAP_JET), cv2.COLOR_BGR2RGB)
-    blended_rgb = cv2.addWeighted(rgb_orig, 0.62, heat_rgb, 0.38, 0)
+    blended_rgb = cv2.cvtColor(blend_live_thermal_overlay(bgr, region_map, density_map=dmap), cv2.COLOR_BGR2RGB)
 
     out_fig = FIG_DIR / f"infer_{image_path.stem}_analysis.png"
     out_fig.parent.mkdir(parents=True, exist_ok=True)
@@ -477,7 +325,7 @@ def _run_single_image_inference(
 
     axes[2].imshow(blended_rgb)
     axes[2].set_title(
-        f"7x7 Regional Risk Overlay\nStampede Prob = {result['clip_probs'][-1]:.4f} | Max Region = {float(region_map.max()):.3f}",
+        f"7x7 Regional Risk Overlay\nPred: {result['overall_pred_class'].upper()} | Risk = {result['clip_probs'][-1]:.4f}",
         fontsize=10,
         fontweight="bold",
     )
@@ -497,6 +345,8 @@ def _run_single_image_inference(
     img_summary = {
         "image": str(image_path),
         "resolution": [int(orig_w), int(orig_h)],
+        "pred_class": result["overall_pred_class"],
+        "class_probs": result["mean_class_probs"],
         "pred_head_count": round(pred_count, 2),
         "stampede_risk_prob": round(result["clip_probs"][-1], 4),
         "mean_region_risk": round(float(region_map.mean()), 4),
@@ -509,17 +359,13 @@ def _run_single_image_inference(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Hybrid Stampede Detection Inference & Demo")
+    parser = argparse.ArgumentParser(description="Hybrid Stampede Detection Inference")
     parser.add_argument("--video", type=Path, default=None, help="Path to input video file (.avi/.mp4)")
     parser.add_argument("--image", type=Path, default=None, help="Path to single crowd image (.jpg/.png)")
-    parser.add_argument("--demo", action="store_true", help="Run self-contained synthetic crowd transition demo")
     args = parser.parse_args()
 
-    if args.demo or (args.video is None and args.image is None):
-        summary = run_demo()
-        print("[demo] Completed synthetic crowd transition inference:")
-        print(json.dumps(summary, indent=2))
-        return
+    if args.video is None and args.image is None:
+        parser.error("Provide --video <path> or --image <path>.")
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     cfg, density_model, main_model, _ = load_config_and_models(device)

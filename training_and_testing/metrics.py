@@ -1,6 +1,6 @@
 """Evaluation and results generator for the 3-class hybrid stampede detection model.
 
-Writes essential outputs under training_and_testing/results/:
+Writes essential outputs under results/:
   - metrics/        (training_metrics.json, testing_metrics.json, classification_report.txt)
   - graphs/         (training vs. validation accuracy and loss charts)
   - visualizations/ (confusion matrix, density maps, thermal risk heatmaps, severity separation plot)
@@ -8,7 +8,6 @@ Writes essential outputs under training_and_testing/results/:
 from __future__ import annotations
 
 import json
-import os
 import sys
 from pathlib import Path
 from typing import Any
@@ -18,12 +17,6 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 import cv2
-import matplotlib
-
-if os.environ.get("HEADLESS_TEST") == "1":
-    matplotlib.use("Agg")
-import matplotlib.pyplot as plt
-from matplotlib.colors import LinearSegmentedColormap
 import numpy as np
 from sklearn.metrics import (
     accuracy_score,
@@ -41,16 +34,8 @@ from src.density import evaluate_density_regressor, infer_video_density_maps
 from src.features import FEATURE_NAMES, extract_clip_region_features
 from src.flow import compute_farneback_flow, flow_to_mag_sincos
 from src.infer import RESULTS_DIR, load_config_and_models
+from src.visualize import generate_confusion_matrix, generate_graphs, generate_visualizations
 from training_and_testing.train import PROC_DIR, RAW_DIR, predict_dataset
-
-# Restore an interactive backend after src.infer pulls in training_and_testing.visualize (which sets Agg).
-if os.environ.get("HEADLESS_TEST") != "1":
-    for backend_name in ("QtAgg", "TkAgg"):
-        try:
-            plt.switch_backend(backend_name)
-            break
-        except Exception:
-            continue
 
 SEVERITY_CLASSES = ("normal", "moderate", "extreme")
 SEVERITY_COLORS = {"normal": "#2ecc71", "moderate": "#f39c12", "extreme": "#e74c3c"}
@@ -63,13 +48,6 @@ TEST_PHOTOS = [
 METRICS_DIR = RESULTS_DIR / "metrics"
 GRAPHS_DIR = RESULTS_DIR / "graphs"
 VISUALIZATIONS_DIR = RESULTS_DIR / "visualizations"
-
-
-def save_figure(fig: plt.Figure, output_path: Path) -> None:
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    fig.tight_layout()
-    fig.savefig(output_path, bbox_inches="tight")
-    plt.close(fig)
 
 
 class PhotoSeverityAnalyzer:
@@ -178,177 +156,6 @@ class PhotoSeverityAnalyzer:
         }
 
 
-def generate_graphs(
-    history: list[dict[str, float]],
-    train_acc: float,
-    val_acc: float,
-    test_acc: float,
-    val_loss_final: float,
-) -> None:
-    epochs = [entry["epoch"] for entry in history]
-    train_losses = [entry["train_loss"] for entry in history]
-
-    # Training vs. Validation vs. Testing accuracy
-    fig, ax = plt.subplots(figsize=(7.0, 4.5), dpi=150)
-    accuracies = [train_acc, val_acc, test_acc]
-    bars = ax.bar(["Training", "Validation", "Testing"], accuracies, color=["#2980b9", "#f39c12", "#27ae60"], edgecolor="black", width=0.5)
-    ax.set_ylim(0, 1.12)
-    ax.set_ylabel("Accuracy")
-    ax.set_title("Training vs. Validation vs. Testing Accuracy (3-Class Hybrid)", fontweight="bold")
-    ax.grid(axis="y", ls="--", alpha=0.4)
-    for bar, value in zip(bars, accuracies):
-        ax.text(bar.get_x() + bar.get_width() / 2, value + 0.025, f"{value * 100:.2f}%", ha="center", fontweight="bold")
-    save_figure(fig, GRAPHS_DIR / "training_vs_validation_accuracy.png")
-
-    # Training loss curve vs. final validation loss
-    fig, ax = plt.subplots(figsize=(7.5, 4.5), dpi=150)
-    if epochs:
-        ax.plot(epochs, train_losses, marker="o", color="#e74c3c", lw=2, label="Train Loss (per epoch)")
-    ax.axhline(val_loss_final, color="#8e44ad", ls="--", lw=2, label=f"Final Validation Loss ({val_loss_final:.4f})")
-    ax.set_xlabel("Epoch")
-    ax.set_ylabel("Cross-Entropy Loss")
-    ax.set_title("Training Loss Curve vs. Final Validation Loss", fontweight="bold")
-    ax.grid(True, ls="--", alpha=0.4)
-    ax.legend()
-    save_figure(fig, GRAPHS_DIR / "training_vs_validation_loss.png")
-
-
-def generate_confusion_matrix(conf_matrix: np.ndarray) -> None:
-    labels = ["Normal", "Moderate", "Extreme"]
-    fig, ax = plt.subplots(figsize=(5.5, 4.8), dpi=150)
-    image = ax.imshow(conf_matrix, cmap="Blues")
-    ax.set_xticks([0, 1, 2])
-    ax.set_yticks([0, 1, 2])
-    ax.set_xticklabels(labels)
-    ax.set_yticklabels(labels)
-    ax.set_xlabel("Predicted")
-    ax.set_ylabel("Ground Truth")
-    ax.set_title("3-Class Test Confusion Matrix", fontweight="bold")
-    midpoint = conf_matrix.max() / 2.0 if conf_matrix.max() > 0 else 0.5
-    for row in range(3):
-        for col in range(3):
-            color = "white" if conf_matrix[row, col] > midpoint else "black"
-            ax.text(col, row, f"{int(conf_matrix[row, col])}", ha="center", va="center", color=color, fontweight="bold", fontsize=11)
-    fig.colorbar(image, ax=ax, fraction=0.046, pad=0.04)
-    save_figure(fig, VISUALIZATIONS_DIR / "confusion_matrix.png")
-
-
-def generate_visualizations(photo_results: list[dict[str, Any]], cluster_model: dict[str, Any]) -> None:
-    # 1. Raw crowd density maps
-    fig, axes = plt.subplots(1, 3, figsize=(13.5, 4.2), dpi=150)
-    for ax, photo in zip(axes, photo_results):
-        im = ax.imshow(photo["density_map"], cmap="inferno")
-        ax.set_title(f"{photo['cluster_label'].upper()} | Pred Count={photo['head_count']:.1f}", fontweight="bold")
-        ax.axis("off")
-        fig.colorbar(im, ax=ax, fraction=0.046, pad=0.04)
-    save_figure(fig, VISUALIZATIONS_DIR / "crowd_density_map.png")
-
-    # 2. Live CCTV-style thermal spatial risk heatmaps
-    live_thermal = LinearSegmentedColormap.from_list(
-        "live_density_map",
-        [
-            (0.00, "#09184d"),
-            (0.20, "#0e4da4"),
-            (0.38, "#00c8d7"),
-            (0.55, "#2ecc71"),
-            (0.72, "#ffe600"),
-            (0.86, "#ff7b00"),
-            (1.00, "#ff1e00"),
-        ],
-    )
-    peak_ref = max(float(cluster_model["centroids_raw"][2, 2]) * 1.15, 0.025)
-    fig, axes = plt.subplots(1, 3, figsize=(16.0, 4.8), dpi=150, facecolor="#0b1120")
-
-    for idx, (ax, photo) in enumerate(zip(axes, photo_results)):
-        label = photo["cluster_label"]
-        color = SEVERITY_COLORS[label]
-        ax.set_facecolor("#0b1120")
-        image = photo["display_rgb"]
-        height, width = image.shape[:2]
-
-        # Slightly cool the base frame so glowing thermal hotspots stand out.
-        cool_base = image.astype(np.float32) / 255.0
-        cool_base[..., 0] *= 0.82
-        cool_base[..., 1] *= 0.88
-        cool_base[..., 2] = np.clip(cool_base[..., 2] * 1.08, 0.0, 1.0)
-        ax.imshow(cool_base)
-
-        density_up = cv2.resize(photo["density_map"], (width, height), interpolation=cv2.INTER_CUBIC)
-        risk_up = cv2.resize(photo["region_probs"], (width, height), interpolation=cv2.INTER_CUBIC)
-        severity = np.clip((density_up / peak_ref) * (0.55 + 2.6 * risk_up), 0.0, 1.0)
-        severity = np.power(severity, 0.55)  # Gamma compression so sparse normal crowds glow cyan/green.
-        severity = cv2.GaussianBlur(severity.astype(np.float32), (31, 31), sigmaX=11)
-
-        overlay = live_thermal(severity)
-        overlay[..., 3] = np.clip(0.34 + 0.44 * severity, 0.34, 0.78)
-        ax.imshow(overlay)
-
-        ax.text(
-            0.03,
-            0.94,
-            f"● LIVE — {label.upper()} DENSITY MAP",
-            transform=ax.transAxes,
-            ha="left",
-            va="top",
-            fontsize=8.5,
-            fontweight="bold",
-            color="white",
-            bbox=dict(boxstyle="round,pad=0.35", fc="#0f172a", ec=color, lw=1.6, alpha=0.88),
-        )
-        for spine in ax.spines.values():
-            spine.set_edgecolor(color)
-            spine.set_linewidth(3.5)
-        ax.set_xticks([])
-        ax.set_yticks([])
-        ax.set_title(f"Photo {idx + 1}: {label.upper()}", fontsize=11.5, fontweight="bold", color=color, pad=8)
-
-    output_path = VISUALIZATIONS_DIR / "spatial_risk_heatmap.png"
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    fig.tight_layout()
-    fig.savefig(output_path, bbox_inches="tight", facecolor=fig.get_facecolor())
-    plt.close(fig)
-
-    # 3. Severity separation scatter plot
-    fig, ax = plt.subplots(figsize=(10.5, 5.0), dpi=150)
-    for class_id, label in enumerate(SEVERITY_CLASSES):
-        mask = cluster_model["assignments"] == class_id
-        color = SEVERITY_COLORS[label]
-        ax.scatter(
-            cluster_model["raw_vectors"][mask, 0],
-            cluster_model["raw_vectors"][mask, 3],
-            c=color,
-            label=f"{label.upper()} (n={int(mask.sum())})",
-            alpha=0.65,
-            s=65,
-            edgecolors="black",
-            lw=0.6,
-        )
-        cx, cy = cluster_model["centroids_raw"][class_id, 0], cluster_model["centroids_raw"][class_id, 3]
-        ax.scatter([cx], [cy], c=color, marker="X", s=220, edgecolors="black", lw=1.5)
-
-    for idx, photo in enumerate(photo_results):
-        label = photo["cluster_label"]
-        color = SEVERITY_COLORS[label]
-        ax.scatter([photo["head_count"]], [photo["mean_risk"]], c=color, marker="*", s=380, edgecolors="black", lw=1.5, zorder=5)
-        ax.annotate(
-            f"Photo {idx + 1} ({label.upper()})",
-            (photo["head_count"], photo["mean_risk"]),
-            textcoords="offset points",
-            xytext=(8, 8),
-            fontsize=9.5,
-            fontweight="bold",
-            bbox=dict(boxstyle="round,pad=0.25", fc="white", ec=color, lw=1.5),
-        )
-
-    ax.set_xscale("symlog", linthresh=10)
-    ax.set_title("3-Class Severity Separation (Normal vs. Moderate vs. Extreme)", fontweight="bold")
-    ax.set_xlabel("Predicted Crowd Head Count (log scale)")
-    ax.set_ylabel("Mean Per-Region Risk Probability")
-    ax.grid(True, ls="--", alpha=0.4)
-    ax.legend(ncol=3, fontsize=8.5, loc="upper left")
-    save_figure(fig, VISUALIZATIONS_DIR / "class_prediction_comparison.png")
-
-
 def run_show_metrics() -> None:
     for directory in (METRICS_DIR, GRAPHS_DIR, VISUALIZATIONS_DIR):
         directory.mkdir(parents=True, exist_ok=True)
@@ -440,8 +247,8 @@ def run_show_metrics() -> None:
     saved_test_path.write_text(json.dumps(test_metrics, indent=2), encoding="utf-8")
     (METRICS_DIR / "classification_report.txt").write_text(report_text, encoding="utf-8")
 
-    generate_graphs(saved_train.get("history", []), train_acc, val_acc, test_acc, val_loss_final)
-    generate_confusion_matrix(conf_matrix)
+    generate_graphs(saved_train.get("history", []), train_acc, val_acc, test_acc, val_loss_final, GRAPHS_DIR)
+    generate_confusion_matrix(conf_matrix, VISUALIZATIONS_DIR)
 
     analyzer = PhotoSeverityAnalyzer(density_model, hybrid_model, normalizer, device)
     cluster_model = analyzer.fit_severity_clusters()
@@ -459,10 +266,10 @@ def run_show_metrics() -> None:
         result["cluster_label"] = cluster_model["mapping"][cluster_id]
         photo_results.append(result)
 
-    generate_visualizations(photo_results, cluster_model)
+    generate_visualizations(photo_results, cluster_model, VISUALIZATIONS_DIR, SEVERITY_CLASSES, SEVERITY_COLORS)
 
     print("=" * 78)
-    print("  3-CLASS HYBRID RESULTS GENERATED IN training_and_testing/results/")
+    print("  3-CLASS HYBRID RESULTS GENERATED IN results/")
     print("=" * 78)
     print(f"  Train Acc: {train_acc * 100:.2f}% | Val Acc: {val_acc * 100:.2f}% | Test Acc: {test_acc * 100:.2f}% | Macro-F1: {float(np.mean(class_f1)):.4f}")
     print("\n" + report_text)

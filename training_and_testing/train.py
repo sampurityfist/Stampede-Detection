@@ -37,7 +37,7 @@ from src.models import HybridStampedeModel
 
 RAW_DIR = REPO_ROOT / "data" / "raw"
 PROC_DIR = REPO_ROOT / "data" / "processed"
-RESULTS_DIR = REPO_ROOT / "training_and_testing" / "results"
+RESULTS_DIR = REPO_ROOT / "results"
 CKPT_DIR = REPO_ROOT / "checkpoints"
 
 

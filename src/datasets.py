@@ -1,19 +1,17 @@
-"""Dataset loading, leak-free split validation, training-only feature normalization,
-and 3-class video clip construction for Hybrid Stampede Detection.
-"""
+"""Dataset splitting guard, training-only Z-score normalization, and PyTorch clip Dataset."""
 from __future__ import annotations
 
 from pathlib import Path
 from typing import Any
 
-import cv2
 import numpy as np
 import torch
 from torch.utils.data import Dataset
 
-from src.density import ScratchDensityRegressor, infer_video_density_maps
-from src.features import NUM_REGION_FEATURES, extract_clip_region_features
-from src.flow import compute_clip_flow_sequence, flow_to_mag_sincos
+from src.density import ScratchDensityRegressor
+from src.features import NUM_REGION_FEATURES
+from src.flow import flow_to_mag_sincos
+from data.preprocess import SEVERITY_CLASSES, extract_and_cache_severity_videos
 
 
 def verify_no_split_leakage(
@@ -58,187 +56,6 @@ class FeatureNormalizer:
         return ((feats - self.mean) / self.std).astype(np.float32)
 
 
-def _infer_video_metadata(video_path: Path, video_index: int) -> tuple[str, bool, bool, str]:
-    """Infer split, dataset flags, and source dataset name from a curated video path."""
-    stem = video_path.stem.lower()
-    if stem.startswith("train_"):
-        split = "train"
-    elif stem.startswith("val_"):
-        split = "val"
-    elif stem.startswith("test_"):
-        split = "test"
-    elif video_index % 7 == 0:
-        split = "test"
-    elif video_index % 7 == 1:
-        split = "val"
-    else:
-        split = "train"
-
-    is_umn3 = "umn_3scenes" in stem
-    is_mall = "umn_mall" in stem
-    if is_umn3:
-        source_dataset = "UMN_3Scenes"
-    elif is_mall:
-        source_dataset = "UMN_Courtyard_Mall"
-    elif "violent_flows" in stem:
-        source_dataset = "Violent_Flows"
-    else:
-        source_dataset = "Custom"
-    return split, is_umn3, is_mall, source_dataset
-
-
-def _sample_and_preprocess_video_frames(
-    video_path: Path,
-    img_size: int,
-    frame_stride: int,
-    crop_top_banner_px: int,
-    is_umn3: bool,
-    is_mall: bool,
-    min_frames: int = 16,
-) -> tuple[float, np.ndarray, np.ndarray] | None:
-    """Read, crop dataset-specific borders, resize, and pad a video to at least min_frames."""
-    cap = cv2.VideoCapture(str(video_path))
-    if not cap.isOpened():
-        return None
-
-    fps = float(cap.get(cv2.CAP_PROP_FPS)) or 25.0
-    sampled_bgr: list[np.ndarray] = []
-    sampled_gray: list[np.ndarray] = []
-    raw_frame_idx = 0
-    max_sampled = 400 if (is_umn3 or is_mall) else 20
-
-    while len(sampled_bgr) < max_sampled:
-        ok, frame = cap.read()
-        if not ok:
-            break
-        if raw_frame_idx % frame_stride == 0:
-            if is_umn3 and frame.shape[0] >= 200 and crop_top_banner_px > 0:
-                frame = frame[crop_top_banner_px:, :]
-            if is_mall and frame.shape[1] >= 900:
-                frame = frame[:, :320]
-            resized = cv2.resize(frame, (img_size, img_size), interpolation=cv2.INTER_AREA)
-            sampled_bgr.append(resized)
-            sampled_gray.append(cv2.cvtColor(resized, cv2.COLOR_BGR2GRAY))
-        raw_frame_idx += 1
-    cap.release()
-
-    if not sampled_bgr:
-        return None
-
-    while len(sampled_bgr) < min_frames:
-        sampled_bgr.append(sampled_bgr[-1].copy())
-        sampled_gray.append(sampled_gray[-1].copy())
-
-    return fps, np.stack(sampled_bgr, axis=0), np.stack(sampled_gray, axis=0)
-
-
-def extract_and_cache_severity_videos(
-    raw_dir: Path,
-    proc_dir: Path,
-    density_model: ScratchDensityRegressor,
-    img_size: int = 84,
-    frame_stride: int = 2,
-    crop_top_banner_px: int = 42,
-    device: torch.device | None = None,
-) -> dict[str, dict[str, dict[str, Any]]]:
-    """Calculate or load data/processed/{train,test}/{normal,moderate,extreme}/videos_features.npz."""
-    if device is None:
-        device = next(density_model.parameters()).device
-
-    class_map = [("normal", 0, 0), ("moderate", 1, 1), ("extreme", 2, 1)]
-    all_caches: dict[str, dict[str, dict[str, Any]]] = {}
-
-    has_all_caches = all(
-        (proc_dir / sp / cls_name / "videos_features.npz").exists()
-        for sp in ("train", "test")
-        for cls_name, _, _ in class_map
-    )
-    if not has_all_caches:
-        has_any_raw = any(
-            (raw_dir / sp / cls_name / "videos").exists()
-            and any(
-                path.is_file() and path.suffix.lower() in {".avi", ".mp4", ".mov"}
-                for path in (raw_dir / sp / cls_name / "videos").glob("*")
-            )
-            for sp in ("train", "test")
-            for cls_name, _, _ in class_map
-        )
-        if not has_any_raw:
-            raise FileNotFoundError(
-                f"No processed caches in '{proc_dir}/{{train,test}}' and no raw video files in "
-                f"'{raw_dir}/{{train,test}}/{{normal,moderate,extreme}}/videos/'. See data/README.md to download data.zip."
-            )
-
-    for cls_name, severity_label, binary_label in class_map:
-        tr_npz = proc_dir / "train" / cls_name / "videos_features.npz"
-        te_npz = proc_dir / "test" / cls_name / "videos_features.npz"
-        if tr_npz.exists() and te_npz.exists():
-            merged: dict[str, dict[str, Any]] = {}
-            for path in (tr_npz, te_npz):
-                with np.load(path, allow_pickle=True) as archive:
-                    merged.update(archive["videos"].item())
-            if merged:
-                all_caches[cls_name] = merged
-                continue
-
-        video_files: list[Path] = []
-        for sp in ("train", "test"):
-            vdir = raw_dir / sp / cls_name / "videos"
-            if vdir.exists():
-                video_files.extend(
-                    sorted(path for path in vdir.glob("*") if path.is_file() and path.suffix.lower() in {".avi", ".mp4", ".mov"})
-                )
-
-        tr_cache: dict[str, dict[str, Any]] = {}
-        te_cache: dict[str, dict[str, Any]] = {}
-        for video_idx, video_path in enumerate(video_files):
-            split, is_umn3, is_mall, source_dataset = _infer_video_metadata(video_path, video_idx)
-            sampled = _sample_and_preprocess_video_frames(
-                video_path=video_path,
-                img_size=img_size,
-                frame_stride=frame_stride,
-                crop_top_banner_px=crop_top_banner_px,
-                is_umn3=is_umn3,
-                is_mall=is_mall,
-            )
-            if sampled is None:
-                continue
-
-            fps, bgr_arr, gray_arr = sampled
-            flows, _ = compute_clip_flow_sequence(gray_arr, mode="dxdy")
-            dmaps = infer_video_density_maps(
-                density_model, bgr_arr, out_size=(img_size, img_size), batch_size=32, device=device
-            )
-            stem = video_path.stem.lower()
-            entry: dict[str, Any] = {
-                "filename": video_path.name,
-                "video_id": stem,
-                "split": split,
-                "source_dataset": source_dataset,
-                "severity_class": cls_name,
-                "severity_label": severity_label,
-                "binary_label": binary_label,
-                "fps": fps,
-                "flows": flows,
-                "density_maps": dmaps,
-                "bgr_frames": bgr_arr,
-                "reg_grid_7": extract_clip_region_features(flows, dmaps, grid_size=7, region_mode="grid"),
-            }
-            if split == "test":
-                te_cache[stem] = entry
-            else:
-                tr_cache[stem] = entry
-
-        for sp, sub in (("train", tr_cache), ("test", te_cache)):
-            out_npz = proc_dir / sp / cls_name / "videos_features.npz"
-            out_npz.parent.mkdir(parents=True, exist_ok=True)
-            np.savez_compressed(out_npz, videos=np.array(sub, dtype=object))
-            print(f"[cache] Saved data/processed/{sp}/{cls_name}/videos_features.npz: {len(sub)} videos", flush=True)
-        all_caches[cls_name] = {**tr_cache, **te_cache}
-
-    return all_caches
-
-
 def _compute_weak_region_target(
     region_features: np.ndarray,
     is_abnormal: bool,
@@ -255,7 +72,7 @@ def _compute_weak_region_target(
 
 
 class CrowdClipDataset(Dataset):
-    """PyTorch Dataset wrapping extracted crowd clips with training augmentations."""
+    """PyTorch Dataset wrapping extracted 16-frame crowd clips with training augmentations."""
 
     def __init__(
         self,
@@ -341,7 +158,7 @@ def extract_and_cache_severity_folders(
     grid_size: int = 7,
     device: torch.device | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
-    """Build 3-class train/val/test clip records from data/processed/{train,test}/{normal,moderate,extreme}/videos_features.npz."""
+    """Slice cached videos from data/processed/{train,test}/ into 3-class 16-frame clip records."""
     _ = cache_path
     proc_dir = raw_dir.parent / "processed"
     sev_caches = extract_and_cache_severity_videos(
@@ -354,7 +171,7 @@ def extract_and_cache_severity_folders(
     )
 
     splits: dict[str, list[dict[str, Any]]] = {"train": [], "val": [], "test": []}
-    for cls_name in ("normal", "moderate", "extreme"):
+    for cls_name in SEVERITY_CLASSES:
         for vid_key, entry in sorted(sev_caches[cls_name].items()):
             flows_all = entry["flows"]
             dmaps_all = entry["density_maps"]

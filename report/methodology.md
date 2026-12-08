@@ -137,7 +137,7 @@ Trained via `python -B -u training_and_testing/train.py --stage severity` and ev
 - **Checkpoints:** `checkpoints/severity_3class_hybrid.pt` (`324,836` params) and `checkpoints/density_regressor_all.pt` (`75,009` params).
 - **Video Clip Split:** `228` train / `74` val (from `232` train videos) and `70` test clips (from `55` test videos).
 - **Metrics:** Train Acc `76.32%`, Val Acc `63.51%`, Test Acc `61.43%`, Test Macro-F1 `0.5577` (`normal` F1 `0.6667`, `moderate` F1 `0.3200`, `extreme` F1 `0.6866` with `82.14%` extreme recall).
-- **Generated Outputs (`training_and_testing/results/`):**
+- **Generated Outputs (`results/`):**
   - `metrics/`: `training_metrics.json`, `testing_metrics.json`, `classification_report.txt`
   - `graphs/`: `training_vs_validation_accuracy.png`, `training_vs_validation_loss.png`
   - `visualizations/`: `confusion_matrix.png`, `crowd_density_map.png`, `spatial_risk_heatmap.png`, `class_prediction_comparison.png`

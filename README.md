@@ -80,6 +80,7 @@ StampedeDetection/
 │   └── default.yaml                      # Default model and training settings
 ├── data/
 │   ├── README.md                         # Dataset download instructions
+│   ├── preprocess.py                     # Raw-to-processed image & video cache builder (.npz)
 │   ├── raw/{train,test}/{normal,moderate,extreme}/
 │   └── processed/{train,test}/{normal,moderate,extreme}/
 ├── report/
@@ -87,6 +88,10 @@ StampedeDetection/
 │   ├── datacards.md                      # Dataset details and provenance
 │   ├── literaturereview.md               # 2020+ references and background
 │   └── methodology.md                    # Pipeline, features, and architecture
+├── results/
+│   ├── graphs/                           # Accuracy and loss charts
+│   ├── metrics/                          # JSON metrics and classification report
+│   └── visualizations/                   # Confusion matrix, density, and risk heatmaps
 ├── src/
 │   ├── datasets.py                       # Split guard, normalizer, clip loaders
 │   ├── density.py                        # From-scratch crowd density CNN
@@ -94,6 +99,7 @@ StampedeDetection/
 │   ├── flow.py                           # Farneback optical flow encoding
 │   ├── infer.py                          # Inference and checkpoint loading
 │   ├── regions.py                        # 7x7 spatial grid partitioning and neighbors
+│   ├── visualize.py                      # Unified plotting & live-CCTV thermal heatmap module
 │   └── models/
 │       ├── cnn_stem.py                   # 4-block convolutional token stem
 │       ├── vit.py                        # Factorized Space-Time ViT
@@ -103,13 +109,7 @@ StampedeDetection/
     ├── train.py                          # Training pipeline (--stage severity)
     ├── test.py                           # Architecture & perturbation stress test
     ├── metrics.py                        # Evaluation, metrics, and plots
-    ├── check.py                          # Random test-photo Original vs. Predicted check
-    ├── evaluate.py                       # Metrics and statistical tests
-    ├── visualize.py                      # Plotting and heatmap utilities
-    └── results/
-        ├── graphs/                       # Accuracy and loss charts
-        ├── metrics/                      # JSON metrics and classification report
-        └── visualizations/               # Confusion matrix, density, and risk heatmaps
+    └── check.py                          # Random test-photo Original vs. Predicted check
 ```
 
 ---
