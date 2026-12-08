@@ -23,7 +23,18 @@ Every architecture, feature, and training choice in this repository is grounded 
 
 ---
 
-## 2. Pre-2020 Historical Background
+## 2. Post-2020 Related Stampede Work (Comparison & Context)
+
+These post-2020 stampede studies were not used to design our code, but provide direct comparison and crowd-panic context:
+
+| # | Authors & Year | Paper & Venue | Identifier | How It Relates to Our Work |
+| :- | :--- | :--- | :--- | :--- |
+| 13 | Bhola, Srivastava, Nidhan & Kathed (2026) | *Stampede detection and crowd analysis using CNN-LSTM and farneback optical flow* (*Scientific Reports*, 16:16155) | `10.1038/s41598-026-45262-1` | Closest video stampede benchmark: combines RGB-averaged Farneback flow, 16-frame clips, and 4 global scalars (acceleration, divergence, SSIM change, magnitude entropy) in a 4-class CNN-LSTM (UCSD + Agoraset, zero-shot UMN). Our pipeline extends this with a `4×` Space-Time ViT, explicit `ScratchDensityRegressor` density maps, 12 per-region `7×7` physics features, and `7×7` spatial risk heatmaps. |
+| 14 | Zeng, Wang, Wang & Zhang (2025) | *Simulation method for disaster mechanism caused by panic emotion of evacuation crowds* (*Egyptian Informatics Journal*, 32:100811) | `10.1016/j.eij.2025.100811` | Multi-agent evacuation simulation extending Helbing's Social Force Model with panic contagion, squeezing, and stumbling; provides physical context for high-density compression and crowd pressure ($\Delta P$), whereas our system detects these conditions directly from CCTV video. |
+
+---
+
+## 3. Pre-2020 Historical Background
 
 These works are cited only for classical crowd physics, optical flow, and benchmark dataset origins:
 
