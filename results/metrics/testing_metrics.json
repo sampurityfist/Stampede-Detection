@@ -1,41 +1,30 @@
 {
   "test_clips": 70,
-  "test_accuracy": 0.6143,
-  "macro_precision": 0.6093,
-  "macro_recall": 0.5701,
-  "macro_f1": 0.5577,
+  "test_accuracy": 0.6857,
+  "macro_precision": 0.6814,
+  "macro_recall": 0.7011,
+  "macro_f1": 0.6762,
+  "roc_auc": 0.7672,
   "per_class": {
     "normal": {
-      "precision": 0.6667,
-      "recall": 0.6667,
-      "f1": 0.6667
+      "precision": 0.5294,
+      "recall": 0.75,
+      "f1": 0.6207
     },
-    "moderate": {
-      "precision": 0.5714,
-      "recall": 0.2222,
-      "f1": 0.32
-    },
-    "extreme": {
-      "precision": 0.5897,
-      "recall": 0.8214,
-      "f1": 0.6866
+    "abnormal": {
+      "precision": 0.8333,
+      "recall": 0.6522,
+      "f1": 0.7317
     }
   },
   "confusion_matrix": [
     [
-      16,
-      2,
+      18,
       6
     ],
     [
-      4,
-      4,
-      10
-    ],
-    [
-      4,
-      1,
-      23
+      16,
+      30
     ]
   ],
   "density_test_metrics": {

@@ -1,0 +1,73 @@
+{
+  "bhola_2026_published": {
+    "indomain_val": {
+      "val_accuracy": 0.9923,
+      "macro_f1": 0.99
+    },
+    "umn_zeroshot": {
+      "samples": 10,
+      "accuracy": 0.7,
+      "precision": 0.6667,
+      "recall": 0.8,
+      "f1": 0.7273,
+      "roc_auc": 0.56
+    }
+  },
+  "ours_ucsd_agoraset_indomain": {
+    "val_clips": 116,
+    "val_accuracy": 0.8017,
+    "macro_f1": 0.835,
+    "roc_auc_per_class": {
+      "normal": 0.8868,
+      "moderate": 0.9431,
+      "dense": 1.0,
+      "risky": 0.9643
+    },
+    "confusion_matrix": [
+      [
+        24,
+        6,
+        0,
+        0
+      ],
+      [
+        11,
+        30,
+        0,
+        0
+      ],
+      [
+        0,
+        0,
+        16,
+        0
+      ],
+      [
+        6,
+        0,
+        0,
+        23
+      ]
+    ]
+  },
+  "ours_umn_zeroshot_50clips": {
+    "samples": 50,
+    "threshold": 0.3696,
+    "accuracy": 0.72,
+    "precision": 0.7391,
+    "recall": 0.68,
+    "f1": 0.7083,
+    "roc_auc": 0.736,
+    "confusion_matrix": [
+      [
+        19,
+        6
+      ],
+      [
+        8,
+        17
+      ]
+    ],
+    "sec_per_16frame_clip": 0.028
+  }
+}

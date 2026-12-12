@@ -1,10 +1,3 @@
-"""Quick random photo checker on data/raw/test/{normal,moderate,extreme}/images/.
-
-Samples random test photos, predicts each photo's crowd severity class, prints
-Original vs. Predicted labels in the terminal, and displays a labeled photo grid.
-"""
-from __future__ import annotations
-
 import argparse
 import math
 import os
@@ -18,52 +11,46 @@ if str(REPO_ROOT) not in sys.path:
 
 import cv2
 import matplotlib
+import numpy as np
+import torch
 
 if os.environ.get("HEADLESS_TEST") == "1":
     matplotlib.use("Agg")
 import matplotlib.pyplot as plt
-import numpy as np
-import torch
 
 from src.datasets import FeatureNormalizer, extract_and_cache_severity_folders
 from src.infer import load_config_and_models
-from training_and_testing.metrics import PhotoSeverityAnalyzer, SEVERITY_CLASSES
+from training_and_testing.metrics import PhotoSeverityAnalyzer
 from training_and_testing.train import PROC_DIR, RAW_DIR
 
-if os.environ.get("HEADLESS_TEST") != "1":
-    for backend_name in ("QtAgg", "TkAgg"):
-        try:
-            plt.switch_backend(backend_name)
-            break
-        except Exception:
-            continue
+SEVERITY_CLASSES = ("normal", "moderate", "extreme")
 
 
-def sample_test_photos(num_photos: int, rng: random.Random) -> list[tuple[str, Path]]:
-    """Sample random photos balanced across normal, moderate, and extreme test folders."""
-    by_class: dict[str, list[Path]] = {}
-    for class_name in SEVERITY_CLASSES:
-        image_dir = RAW_DIR / "test" / class_name / "images"
+def sample_test_photos(num_photos, rng):
+    datasets = ("cuhk_mall", "shanghaitech", "ucf_qnrf")
+    by_class = {}
+    for ds in datasets:
+        image_dir = RAW_DIR / "CrowdDensity" / "test" / ds
         paths = sorted(p for p in image_dir.glob("*") if p.suffix.lower() in {".jpg", ".jpeg", ".png"})
         if not paths:
             raise FileNotFoundError(f"No test images found in {image_dir}")
-        by_class[class_name] = paths
+        by_class[ds] = paths
 
-    per_class = max(1, num_photos // len(SEVERITY_CLASSES))
-    remainder = max(0, num_photos - per_class * len(SEVERITY_CLASSES))
-    chosen: list[tuple[str, Path]] = []
-    for idx, class_name in enumerate(SEVERITY_CLASSES):
-        take = min(per_class + (1 if idx < remainder else 0), len(by_class[class_name]))
-        chosen.extend((class_name, path) for path in rng.sample(by_class[class_name], take))
+    per_class = max(1, num_photos // len(datasets))
+    remainder = max(0, num_photos - per_class * len(datasets))
+    chosen = []
+    for idx, ds in enumerate(datasets):
+        take = min(per_class + (1 if idx < remainder else 0), len(by_class[ds]))
+        for path in rng.sample(by_class[ds], take):
+            cnt = int(path.stem.split("_count_")[-1]) if "_count_" in path.stem else 0
+            orig_cls = "normal" if cnt < 50 else ("moderate" if cnt < 300 else "extreme")
+            chosen.append((orig_cls, path))
 
     rng.shuffle(chosen)
     return chosen[:num_photos]
 
 
-def predict_photo_class(
-    analyzer: PhotoSeverityAnalyzer, cluster_model: dict, image_bgr: np.ndarray
-) -> tuple[str, dict]:
-    """Run one photo through the pipeline and map it to normal / moderate / extreme."""
+def predict_photo_class(analyzer, cluster_model, image_bgr):
     result = analyzer.analyze_photo(image_bgr)
     log_vec = result["cluster_vec"].copy()
     log_vec[:3] = np.log1p(np.maximum(log_vec[:3], 0.0))
@@ -72,7 +59,7 @@ def predict_photo_class(
     return cluster_model["mapping"][cluster_id], result
 
 
-def main() -> None:
+def main():
     parser = argparse.ArgumentParser(description="Check random test photos: Original vs. Predicted class.")
     parser.add_argument("--num", type=int, default=6, help="Number of random test photos to check (default: 6).")
     parser.add_argument("--seed", type=int, default=None, help="Optional random seed for repeatable selection.")
@@ -90,11 +77,11 @@ def main() -> None:
     cluster_model = analyzer.fit_severity_clusters()
 
     samples = sample_test_photos(args.num, rng)
-    rows: list[tuple[str, str, str, float, np.ndarray]] = []
+    rows = []
     correct = 0
 
     print("=" * 88)
-    print(f"  RANDOM TEST PHOTO CHECK ({len(samples)} photos from data/raw/test/)")
+    print(f"  RANDOM TEST PHOTO CHECK ({len(samples)} photos from data/raw/CrowdDensity/test/)")
     print("=" * 88)
     for idx, (orig_class, image_path) in enumerate(samples, start=1):
         image_bgr = cv2.imread(str(image_path))
@@ -138,11 +125,7 @@ def main() -> None:
     for ax in axes_flat[len(rows):]:
         ax.axis("off")
 
-    fig.suptitle(
-        f"Random Test Photo Check ({correct}/{len(rows)} Correct)",
-        fontsize=12.5,
-        fontweight="bold",
-    )
+    fig.suptitle(f"Random Test Photo Check ({correct}/{len(rows)} Correct)", fontsize=12.5, fontweight="bold")
     fig.tight_layout()
 
     if os.environ.get("HEADLESS_TEST") != "1" and "agg" not in matplotlib.get_backend().lower():
@@ -153,4 +136,3 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-

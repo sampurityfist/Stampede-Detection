@@ -1,38 +1,17 @@
-"""Raw-to-processed dataset preprocessing for Hybrid Stampede Detection.
-
-Converts raw crowd photos and CCTV videos from `data/raw/{train,test}/{normal,moderate,extreme}/`
-into compressed `.npz` caches under `data/processed/{train,test}/{normal,moderate,extreme}/`:
-  - `images_counting.npz`: 112x112 RGB images, 28x28 target density maps, and head counts
-  - `videos_features.npz`: 84x84 frames, Farneback optical flow, density maps, and 7x7 physics features
-"""
-from __future__ import annotations
-
 from pathlib import Path
 import re
-from typing import Any
 
 import cv2
 import numpy as np
-import torch
 
-from src.density import ScratchDensityRegressor, infer_video_density_maps
+from src.density import infer_video_density_maps
 from src.features import extract_clip_region_features
 from src.flow import compute_clip_flow_sequence
 
-SEVERITY_CLASSES: tuple[str, ...] = ("normal", "moderate", "extreme")
+SEVERITY_CLASSES = ("normal", "moderate", "extreme")
 
 
-# Image Preprocessing
-
-def points_to_density_map(
-    height: int,
-    width: int,
-    points_xy: np.ndarray,
-    out_h: int = 28,
-    out_w: int = 28,
-    sigma: float = 1.2,
-) -> np.ndarray:
-    """Rasterize (N, 2) head coordinates (x, y) into a count-preserving Gaussian density map."""
+def points_to_density_map(height, width, points_xy, out_h=28, out_w=28, sigma=1.2):
     density_map = np.zeros((out_h, out_w), dtype=np.float32)
     if points_xy is None or len(points_xy) == 0:
         return density_map
@@ -54,16 +33,22 @@ def points_to_density_map(
     return smoothed.astype(np.float32)
 
 
-def _parse_count_from_name(name: str) -> int:
+def _parse_count_from_name(name):
     match = re.search(r"_(?:count_|n)(\d+)$", name.lower())
     return int(match.group(1)) if match else 0
 
 
-def _infer_image_metadata(image_path: Path, fallback_idx: int) -> tuple[float, str, str, int]:
-    """Parse (head_count, split, source_dataset, frame_id) from a curated image filename."""
+def _infer_image_metadata(image_path, fallback_idx):
     stem = image_path.stem.lower()
     count = float(_parse_count_from_name(stem))
-    split = "test" if "_test_" in stem else ("val" if "_val_" in stem else "train")
+
+    if "_test_" in stem:
+        split = "test"
+    elif "_val_" in stem:
+        split = "val"
+    else:
+        split = "train"
+
     if stem.startswith("cuhk_mall_"):
         source = "cuhk_mall"
     elif stem.startswith("shanghaitech_part_a_"):
@@ -72,13 +57,13 @@ def _infer_image_metadata(image_path: Path, fallback_idx: int) -> tuple[float, s
         source = "shanghaitech_part_b"
     else:
         source = "ucf_qnrf"
+
     frame_match = re.search(r"_(?:train|val|test)_(\d+)_", stem)
     frame_id = int(frame_match.group(1)) if frame_match else (fallback_idx + 1)
     return count, split, source, frame_id
 
 
-def _estimate_edge_weighted_density_map(bgr_image: np.ndarray, total_count: float, map_size: int) -> np.ndarray:
-    """Estimate a count-preserving spatial density map from Sobel gradients when point labels are absent."""
+def _estimate_edge_weighted_density_map(bgr_image, total_count, map_size):
     gray_small = cv2.resize(cv2.cvtColor(bgr_image, cv2.COLOR_BGR2GRAY), (map_size, map_size)).astype(np.float32)
     grad_x = cv2.Sobel(gray_small, cv2.CV_32F, 1, 0, ksize=3)
     grad_y = cv2.Sobel(gray_small, cv2.CV_32F, 0, 1, ksize=3)
@@ -89,28 +74,29 @@ def _estimate_edge_weighted_density_map(bgr_image: np.ndarray, total_count: floa
     return np.full((map_size, map_size), total_count / (map_size * map_size), dtype=np.float32)
 
 
-def build_or_load_severity_counting_caches(
-    raw_dir: Path,
-    proc_dir: Path,
-    img_size: int = 112,
-    map_size: int = 28,
-) -> dict[str, dict[str, np.ndarray]]:
-    """Build or load data/processed/{train,test}/{normal,moderate,extreme}/images_counting.npz."""
-    has_all = all(
-        (proc_dir / split / cls_name / "images_counting.npz").exists()
-        for split in ("train", "test")
-        for cls_name in SEVERITY_CLASSES
-    )
-    if has_all:
-        caches: dict[str, dict[str, np.ndarray]] = {}
+def build_or_load_severity_counting_caches(raw_dir, proc_dir, img_size=112, map_size=28):
+    has_all = True
+    for split in ("train", "test"):
         for cls_name in SEVERITY_CLASSES:
-            parts = [dict(np.load(proc_dir / split / cls_name / "images_counting.npz")) for split in ("train", "test")]
-            caches[cls_name] = {k: np.concatenate([p[k] for p in parts], axis=0) for k in parts[0]}
+            if not (proc_dir / split / cls_name / "images_counting.npz").exists():
+                has_all = False
+                break
+
+    if has_all:
+        caches = {}
+        for cls_name in SEVERITY_CLASSES:
+            parts = []
+            for split in ("train", "test"):
+                parts.append(dict(np.load(proc_dir / split / cls_name / "images_counting.npz")))
+            merged = {}
+            for k in parts[0]:
+                merged[k] = np.concatenate([p[k] for p in parts], axis=0)
+            caches[cls_name] = merged
         return caches
 
     caches = {}
     for cls_name in SEVERITY_CLASSES:
-        files: list[Path] = []
+        files = []
         for split in ("train", "test"):
             img_dir = raw_dir / split / cls_name / "images"
             if img_dir.exists():
@@ -128,8 +114,8 @@ def build_or_load_severity_counting_caches(
         imgs_u8 = np.zeros((num_images, 3, img_size, img_size), dtype=np.uint8)
         dmaps_f32 = np.zeros((num_images, 1, map_size, map_size), dtype=np.float32)
         counts_f32 = np.zeros(num_images, dtype=np.float32)
-        splits_arr: list[str] = []
-        sources_arr: list[str] = []
+        splits_arr = []
+        sources_arr = []
 
         for idx, image_path in enumerate(selected_files):
             count, split, source, _ = _infer_image_metadata(image_path, idx)
@@ -143,7 +129,8 @@ def build_or_load_severity_counting_caches(
             splits_arr.append(split)
             sources_arr.append(source)
 
-        splits_np, sources_np = np.array(splits_arr), np.array(sources_arr)
+        splits_np = np.array(splits_arr)
+        sources_np = np.array(sources_arr)
         is_test = splits_np == "test"
         for split_name, mask in (("train", ~is_test), ("test", is_test)):
             out_file = proc_dir / split_name / cls_name / "images_counting.npz"
@@ -157,14 +144,18 @@ def build_or_load_severity_counting_caches(
                 sources=sources_np[mask],
             )
             print(f"[preprocess] Saved data/processed/{split_name}/{cls_name}/images_counting.npz: {int(mask.sum())} photos")
-        caches[cls_name] = {"imgs": imgs_u8, "dmaps": dmaps_f32, "counts": counts_f32, "splits": splits_np, "sources": sources_np}
+        caches[cls_name] = {
+            "imgs": imgs_u8,
+            "dmaps": dmaps_f32,
+            "counts": counts_f32,
+            "splits": splits_np,
+            "sources": sources_np,
+        }
 
     return caches
 
-# 2. Video Preprocessing
 
-def _infer_video_metadata(video_path: Path, video_index: int) -> tuple[str, bool, bool, str]:
-    """Infer (split, is_umn3, is_mall, source_dataset) from a curated video path."""
+def _infer_video_metadata(video_path, video_index):
     stem = video_path.stem.lower()
     if stem.startswith("train_"):
         split = "train"
@@ -193,22 +184,21 @@ def _infer_video_metadata(video_path: Path, video_index: int) -> tuple[str, bool
 
 
 def _sample_and_preprocess_video_frames(
-    video_path: Path,
-    img_size: int,
-    frame_stride: int,
-    crop_top_banner_px: int,
-    is_umn3: bool,
-    is_mall: bool,
-    min_frames: int = 16,
-) -> tuple[float, np.ndarray, np.ndarray] | None:
-    """Decode, crop benchmark overlays, resize to img_size, and pad to at least min_frames."""
+    video_path,
+    img_size,
+    frame_stride,
+    crop_top_banner_px,
+    is_umn3,
+    is_mall,
+    min_frames=16,
+):
     cap = cv2.VideoCapture(str(video_path))
     if not cap.isOpened():
         return None
 
     fps = float(cap.get(cv2.CAP_PROP_FPS)) or 25.0
-    sampled_bgr: list[np.ndarray] = []
-    sampled_gray: list[np.ndarray] = []
+    sampled_bgr = []
+    sampled_gray = []
     raw_frame_idx = 0
     max_sampled = 400 if (is_umn3 or is_mall) else 20
 
@@ -217,6 +207,7 @@ def _sample_and_preprocess_video_frames(
         if not ok:
             break
         if raw_frame_idx % frame_stride == 0:
+            # crop out text banner in UMN or side panel in UMN Mall
             if is_umn3 and frame.shape[0] >= 200 and crop_top_banner_px > 0:
                 frame = frame[crop_top_banner_px:, :]
             if is_mall and frame.shape[1] >= 900:
@@ -230,6 +221,7 @@ def _sample_and_preprocess_video_frames(
     if not sampled_bgr:
         return None
 
+    # repeat last frame if the video is shorter than 16 frames
     while len(sampled_bgr) < min_frames:
         sampled_bgr.append(sampled_bgr[-1].copy())
         sampled_gray.append(sampled_gray[-1].copy())
@@ -238,47 +230,61 @@ def _sample_and_preprocess_video_frames(
 
 
 def extract_and_cache_severity_videos(
-    raw_dir: Path,
-    proc_dir: Path,
-    density_model: ScratchDensityRegressor,
-    img_size: int = 84,
-    frame_stride: int = 2,
-    crop_top_banner_px: int = 42,
-    device: torch.device | None = None,
-) -> dict[str, dict[str, dict[str, Any]]]:
-    """Calculate or load data/processed/{train,test}/{normal,moderate,extreme}/videos_features.npz."""
+    raw_dir,
+    proc_dir,
+    density_model,
+    img_size=84,
+    frame_stride=2,
+    crop_top_banner_px=42,
+    device=None,
+):
     if device is None:
         device = next(density_model.parameters()).device
 
     class_map = [("normal", 0, 0), ("moderate", 1, 1), ("extreme", 2, 1)]
-    all_caches: dict[str, dict[str, dict[str, Any]]] = {}
+    all_caches = {}
+    for cls_name, _, _ in class_map:
+        all_caches[cls_name] = {}
 
-    has_all_caches = all(
-        (proc_dir / split / cls_name / "videos_features.npz").exists()
-        for split in ("train", "test")
-        for cls_name, _, _ in class_map
-    )
+    # load from data/processed/Videos/ if already cached
+    video_npz_files = sorted((proc_dir / "Videos").rglob("videos_features.npz")) if (proc_dir / "Videos").exists() else []
+    if video_npz_files:
+        for path in video_npz_files:
+            with np.load(path, allow_pickle=True) as archive:
+                for vid_key, entry in archive["videos"].item().items():
+                    cls_name = str(entry.get("severity_class", "normal"))
+                    all_caches.setdefault(cls_name, {})[vid_key] = entry
+        if any(all_caches.values()):
+            return all_caches
+
+    has_all_caches = True
+    for split in ("train", "test"):
+        for cls_name, _, _ in class_map:
+            if not (proc_dir / split / cls_name / "videos_features.npz").exists():
+                has_all_caches = False
+                break
+
     if not has_all_caches:
-        has_any_raw = any(
-            (raw_dir / split / cls_name / "videos").exists()
-            and any(
-                p.is_file() and p.suffix.lower() in {".avi", ".mp4", ".mov"}
-                for p in (raw_dir / split / cls_name / "videos").glob("*")
-            )
-            for split in ("train", "test")
-            for cls_name, _, _ in class_map
-        )
+        has_any_raw = False
+        for split in ("train", "test"):
+            for cls_name, _, _ in class_map:
+                vdir = raw_dir / split / cls_name / "videos"
+                if vdir.exists():
+                    for p in vdir.glob("*"):
+                        if p.is_file() and p.suffix.lower() in {".avi", ".mp4", ".mov"}:
+                            has_any_raw = True
+                            break
         if not has_any_raw:
             raise FileNotFoundError(
-                f"No processed caches in '{proc_dir}/{{train,test}}' and no raw videos in "
-                f"'{raw_dir}/{{train,test}}/{{normal,moderate,extreme}}/videos/'. See data/README.md to download data.zip."
+                f"No processed caches in '{proc_dir}/Videos' and no raw videos in "
+                f"'{raw_dir}/{{train,test}}/{{normal,moderate,extreme}}/videos/'. See data/README.md."
             )
 
     for cls_name, severity_label, binary_label in class_map:
         tr_npz = proc_dir / "train" / cls_name / "videos_features.npz"
         te_npz = proc_dir / "test" / cls_name / "videos_features.npz"
         if tr_npz.exists() and te_npz.exists():
-            merged: dict[str, dict[str, Any]] = {}
+            merged = {}
             for path in (tr_npz, te_npz):
                 with np.load(path, allow_pickle=True) as archive:
                     merged.update(archive["videos"].item())
@@ -286,16 +292,16 @@ def extract_and_cache_severity_videos(
                 all_caches[cls_name] = merged
                 continue
 
-        video_files: list[Path] = []
+        video_files = []
         for split in ("train", "test"):
             vdir = raw_dir / split / cls_name / "videos"
             if vdir.exists():
-                video_files.extend(
-                    sorted(p for p in vdir.glob("*") if p.is_file() and p.suffix.lower() in {".avi", ".mp4", ".mov"})
-                )
+                for p in sorted(vdir.glob("*")):
+                    if p.is_file() and p.suffix.lower() in {".avi", ".mp4", ".mov"}:
+                        video_files.append(p)
 
-        tr_cache: dict[str, dict[str, Any]] = {}
-        te_cache: dict[str, dict[str, Any]] = {}
+        tr_cache = {}
+        te_cache = {}
         for video_idx, video_path in enumerate(video_files):
             split, is_umn3, is_mall, source_dataset = _infer_video_metadata(video_path, video_idx)
             sampled = _sample_and_preprocess_video_frames(
@@ -315,7 +321,7 @@ def extract_and_cache_severity_videos(
                 density_model, bgr_arr, out_size=(img_size, img_size), batch_size=32, device=device
             )
             stem = video_path.stem.lower()
-            entry: dict[str, Any] = {
+            entry = {
                 "filename": video_path.name,
                 "video_id": stem,
                 "split": split,
@@ -342,4 +348,3 @@ def extract_and_cache_severity_videos(
         all_caches[cls_name] = {**tr_cache, **te_cache}
 
     return all_caches
-

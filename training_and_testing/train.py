@@ -1,11 +1,3 @@
-"""3-class hybrid stampede detection training pipeline (`--stage severity`).
-
-Trains the from-scratch ScratchDensityRegressor on balanced counting photos and
-the 3-class HybridStampedeModel on curated video clips, saving checkpoints under
-`checkpoints/`.
-"""
-from __future__ import annotations
-
 import argparse
 import json
 import math
@@ -13,7 +5,6 @@ import os
 import sys
 import time
 from pathlib import Path
-from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
@@ -41,20 +32,18 @@ RESULTS_DIR = REPO_ROOT / "results"
 CKPT_DIR = REPO_ROOT / "checkpoints"
 
 
-def set_deterministic_seed(seed: int) -> None:
-    """Set deterministic random seeds across NumPy and PyTorch."""
+def set_deterministic_seed(seed):
     np.random.seed(seed)
     torch.manual_seed(seed)
     if torch.cuda.is_available():
         torch.cuda.manual_seed_all(seed)
 
 
-def load_default_config() -> dict[str, Any]:
+def load_default_config():
     return yaml.safe_load((REPO_ROOT / "configs" / "default.yaml").read_text(encoding="utf-8"))
 
 
-def build_model(model_cfg: dict[str, Any], device: torch.device) -> HybridStampedeModel:
-    """Instantiate a randomly-initialized HybridStampedeModel."""
+def build_model(model_cfg, device):
     return HybridStampedeModel(
         in_channels=int(model_cfg.get("in_channels", 4)),
         grid_size=int(model_cfg.get("grid_size", 7)),
@@ -74,26 +63,20 @@ def build_model(model_cfg: dict[str, Any], device: torch.device) -> HybridStampe
 
 
 @torch.no_grad()
-def predict_dataset(
-    model: nn.Module,
-    dataset: CrowdClipDataset,
-    batch_size: int = 32,
-    device: torch.device | None = None,
-) -> dict[str, Any]:
-    """Run inference over a CrowdClipDataset and collect clip logits, probabilities, and region maps."""
+def predict_dataset(model, dataset, batch_size=32, device=None):
     if device is None:
         device = next(model.parameters()).device
     model.eval()
     loader = DataLoader(dataset, batch_size=batch_size, shuffle=False)
 
-    all_logits: list[np.ndarray] = []
-    all_probs: list[np.ndarray] = []
-    all_labels: list[np.ndarray] = []
-    all_reg_probs: list[np.ndarray] = []
-    all_vids: list[str] = []
-    all_end_frames: list[int] = []
-    all_onsets: list[int] = []
-    all_fps: list[float] = []
+    all_logits = []
+    all_probs = []
+    all_labels = []
+    all_reg_probs = []
+    all_vids = []
+    all_end_frames = []
+    all_onsets = []
+    all_fps = []
 
     for batch in loader:
         outputs = model(batch["visual"].to(device), batch["region_features"].to(device))
@@ -102,9 +85,12 @@ def predict_dataset(
         all_labels.append(batch["label"].numpy())
         all_reg_probs.append(outputs["region_probs"].cpu().numpy())
         all_vids.extend(batch["video_id"])
-        all_end_frames.extend([int(x) for x in batch["end_frame_idx"]])
-        all_onsets.extend([int(x) for x in batch["onset_frame"]])
-        all_fps.extend([float(x) for x in batch["fps"]])
+        for x in batch["end_frame_idx"]:
+            all_end_frames.append(int(x))
+        for x in batch["onset_frame"]:
+            all_onsets.append(int(x))
+        for x in batch["fps"]:
+            all_fps.append(float(x))
 
     return {
         "logits": np.concatenate(all_logits, axis=0),
@@ -118,18 +104,14 @@ def predict_dataset(
     }
 
 
-def _compute_sqrt_class_weights(train_labels: np.ndarray, num_classes: int, device: torch.device) -> torch.Tensor:
+def _compute_sqrt_class_weights(train_labels, num_classes, device):
     class_counts = np.bincount(train_labels, minlength=num_classes).astype(np.float32)
     raw_weights = np.sum(class_counts) / (num_classes * np.maximum(class_counts, 1.0))
     return torch.from_numpy(np.sqrt(raw_weights)).float().to(device)
 
 
-def _build_warmup_cosine_scheduler(
-    optimizer: torch.optim.Optimizer,
-    warmup_epochs: int,
-    total_epochs: int,
-) -> torch.optim.lr_scheduler.LambdaLR:
-    def lr_lambda(epoch_idx: int) -> float:
+def _build_warmup_cosine_scheduler(optimizer, warmup_epochs, total_epochs):
+    def lr_lambda(epoch_idx):
         if epoch_idx < warmup_epochs:
             return float(epoch_idx + 1) / float(max(warmup_epochs, 1))
         progress = float(epoch_idx - warmup_epochs) / float(max(total_epochs - warmup_epochs, 1))
@@ -138,16 +120,7 @@ def _build_warmup_cosine_scheduler(
     return torch.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda=lr_lambda)
 
 
-def _run_training_epoch(
-    model: nn.Module,
-    train_loader: DataLoader,
-    optimizer: torch.optim.Optimizer,
-    ce_loss_fn: nn.Module,
-    bce_region_fn: nn.Module,
-    region_loss_weight: float,
-    grad_clip: float,
-    device: torch.device,
-) -> float:
+def _run_training_epoch(model, train_loader, optimizer, ce_loss_fn, bce_region_fn, region_loss_weight, grad_clip, device):
     model.train()
     total_loss = 0.0
     num_samples = 0
@@ -172,15 +145,7 @@ def _run_training_epoch(
     return total_loss / max(num_samples, 1)
 
 
-def train_and_evaluate_single_run(
-    train_records: list[dict[str, Any]],
-    val_records: list[dict[str, Any]],
-    test_records: list[dict[str, Any]],
-    model_cfg: dict[str, Any],
-    train_cfg: dict[str, Any],
-    seed: int = 42,
-) -> dict[str, Any]:
-    """Train HybridStampedeModel from scratch with fixed seed and evaluate on val and test splits."""
+def train_and_evaluate_single_run(train_records, val_records, test_records, model_cfg, train_cfg, seed=42):
     verify_no_split_leakage(train_records, val_records, test_records)
     set_deterministic_seed(seed)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -195,7 +160,7 @@ def train_and_evaluate_single_run(
 
     model = build_model(model_cfg, device)
     num_classes = int(model_cfg.get("num_classes", 3))
-    train_labels = np.array([record["label"] for record in train_records], dtype=np.int64)
+    train_labels = np.array([r["label"] for r in train_records], dtype=np.int64)
     class_weights = _compute_sqrt_class_weights(train_labels, num_classes, device)
     ce_loss_fn = nn.CrossEntropyLoss(
         weight=class_weights,
@@ -215,8 +180,8 @@ def train_and_evaluate_single_run(
     scheduler = _build_warmup_cosine_scheduler(optimizer, warmup_epochs, epochs)
 
     best_val_f1 = -1.0
-    best_state: dict[str, torch.Tensor] | None = None
-    history: list[dict[str, float]] = []
+    best_state = None
+    history = []
     patience = int(train_cfg.get("early_stopping_patience", 0))
     no_improve_epochs = 0
 
@@ -233,7 +198,7 @@ def train_and_evaluate_single_run(
 
         if val_f1 >= best_val_f1:
             best_val_f1 = val_f1
-            best_state = {key: val.detach().cpu().clone() for key, val in model.state_dict().items()}
+            best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
             no_improve_epochs = 0
         else:
             no_improve_epochs += 1
@@ -262,28 +227,30 @@ def train_and_evaluate_single_run(
     }
 
 
-def run_severity_stage() -> dict[str, Any]:
-    """Train on data/processed/train/ photos (balanced) and videos (3-class), evaluate on test/."""
+def run_severity_stage():
     set_deterministic_seed(42)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     classes = ("normal", "moderate", "extreme")
 
-    print("[severity] Loading data/processed/{train,test}/{normal,moderate,extreme}/images_counting.npz...")
-    tr_imgs, tr_dmaps, tr_cls = [], [], []
+    print("[severity] Loading data/processed/CrowdDensity/{train,test}/*.npz...")
+    tr_imgs, tr_dmaps, tr_cnts = [], [], []
     te_imgs, te_dmaps, te_cnts = [], [], []
-    for cid, cls in enumerate(classes):
-        with np.load(PROC_DIR / "train" / cls / "images_counting.npz") as archive:
+    for p in sorted((PROC_DIR / "CrowdDensity" / "train").glob("*.npz")):
+        with np.load(p) as archive:
             tr_imgs.append(archive["imgs"].astype(np.float32) / 255.0)
             tr_dmaps.append(archive["dmaps"].astype(np.float32))
-            tr_cls.append(np.full(len(archive["counts"]), cid, dtype=np.int64))
-        with np.load(PROC_DIR / "test" / cls / "images_counting.npz") as archive:
+            tr_cnts.append(archive["counts"].astype(np.float32))
+    for p in sorted((PROC_DIR / "CrowdDensity" / "test").glob("*.npz")):
+        with np.load(p) as archive:
             te_imgs.append(archive["imgs"].astype(np.float32) / 255.0)
             te_dmaps.append(archive["dmaps"].astype(np.float32))
             te_cnts.append(archive["counts"].astype(np.float32))
 
     x_tr = torch.from_numpy(np.concatenate(tr_imgs, axis=0))
     y_tr = torch.from_numpy(np.concatenate(tr_dmaps, axis=0))
-    c_tr = np.concatenate(tr_cls, axis=0)
+    cnt_tr = np.concatenate(tr_cnts, axis=0)
+    # group counts into 3 buckets for balanced density sampling
+    c_tr = np.where(cnt_tr < 50.0, 0, np.where(cnt_tr < 300.0, 1, 2))
     x_te = torch.from_numpy(np.concatenate(te_imgs, axis=0))
     y_te = torch.from_numpy(np.concatenate(te_dmaps, axis=0))
     cnt_te = torch.from_numpy(np.concatenate(te_cnts, axis=0))
@@ -302,7 +269,8 @@ def run_severity_stage() -> dict[str, Any]:
     else:
         opt = torch.optim.AdamW(dens_model.parameters(), lr=2e-3, weight_decay=1e-4)
         sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=12)
-        mse_fn, l1_fn = nn.MSELoss(), nn.L1Loss()
+        mse_fn = nn.MSELoss()
+        l1_fn = nn.L1Loss()
 
         start_time = time.time()
         print(f"[severity] Training ScratchDensityRegressor on {len(x_tr)} balanced train photos (12 epochs)...")
@@ -337,10 +305,15 @@ def run_severity_stage() -> dict[str, Any]:
         grid_size=7,
         device=device,
     )
-    print(f"[severity] 3-class video clips: train={len(tr_recs)}, val={len(va_recs)}, test={len(te_recs)}")
+    print(f"[severity] 2-class video clips: train={len(tr_recs)}, val={len(va_recs)}, test={len(te_recs)}")
 
     cfg = load_default_config()
-    model_cfg = {**cfg["model"], "num_classes": 3}
+    num_classes = int(cfg["model"].get("num_classes", 2))
+    if num_classes == 2:
+        tr_recs = [{**r, "label": int(r["binary_label"])} for r in tr_recs]
+        va_recs = [{**r, "label": int(r["binary_label"])} for r in va_recs]
+        te_recs = [{**r, "label": int(r["binary_label"])} for r in te_recs]
+    model_cfg = {**cfg["model"], "num_classes": num_classes}
     train_cfg = {**cfg["training"], "epochs": 12, "batch_size": 32}
 
     run = train_and_evaluate_single_run(tr_recs, va_recs, te_recs, model_cfg=model_cfg, train_cfg=train_cfg, seed=42)
@@ -389,9 +362,9 @@ def run_severity_stage() -> dict[str, Any]:
     return summary
 
 
-def main() -> None:
+def main():
     torch.set_num_threads(os.cpu_count() or 4)
-    parser = argparse.ArgumentParser(description="3-Class Hybrid Spatio-Temporal Stampede Detection Trainer")
+    parser = argparse.ArgumentParser(description="Hybrid Spatio-Temporal Stampede Detection Trainer")
     parser.add_argument("--stage", type=str, default="severity", choices=["severity"])
     parser.parse_args()
     run_severity_stage()

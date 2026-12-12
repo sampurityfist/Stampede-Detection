@@ -1,12 +1,28 @@
-# Dataset Download (Google Drive)
+# Dataset Setup
 
-Raw videos/images (~4.7 GB) and preprocessed `.npz` feature caches (~944 MB)
-- **Google Drive Link:** https://drive.google.com/file/d/1-ojM4C6dtHvIKrlqungoP3CAev8YgvjO/view?usp=sharing
+Raw datasets and preprocessed `.npz` caches are organized into three domain folders under `data/raw/` and `data/processed/`:
 
-## Setup Instructions
-1. Download the `data.zip` archive from the Google Drive link above.
-2. Extract it into this `data/` directory so the folders match:
-   - `data/raw/{train,test}/{normal,moderate,extreme}/{videos,images}/`
-   - `data/processed/{train,test}/{normal,moderate,extreme}/{images_counting.npz,videos_features.npz}`
-3. Run `python -B tests/test.py` for the 60-photo untrained stress test or `python -B tests/show_metrics.py` for full metrics and figures.
+1. **`Bhola/`**
+   - `data/raw/Bhola/{agoraset,ucsd,umn}/`
+   - `data/processed/Bhola/bhola_ucsd_agoraset_4class_overlap_train.npz`
+2. **`CrowdDensity/`** *(used for `ScratchDensityRegressor`)*
+   - `data/raw/CrowdDensity/{train,test}/{cuhk_mall,shanghaitech,ucf_qnrf}/`
+   - `data/processed/CrowdDensity/{train,test}/{cuhk_mall,shanghaitech}.npz`
+3. **`Videos/`** *(used for main `HybridStampedeModel`)*
+   - `data/raw/Videos/{train,test}/{courtyard_mall,umn_3scenes,violent_flows}/{normal,abnormal}/`
+   - `data/processed/Videos/{train,test}/{courtyard_mall,umn_3scenes,violent_flows}/{normal,abnormal}/videos_features.npz`
 
+- **Google Drive Backup Link:** https://drive.google.com/file/d/1-ojM4C6dtHvIKrlqungoP3CAev8YgvjO/view?usp=sharing
+
+## Verification Commands
+
+```powershell
+# 60-photo architecture stress test
+py training_and_testing/test.py
+
+# Main evaluation, metrics, and visualizations
+py training_and_testing/metrics.py
+
+# Bhola et al. (2026) benchmark
+py training_and_testing/benchmark_bhola.py
+```

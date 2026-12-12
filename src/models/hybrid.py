@@ -1,6 +1,3 @@
-"""From-scratch Hybrid Spatio-Temporal Stampede Detection Model."""
-from __future__ import annotations
-
 import torch
 import torch.nn as nn
 
@@ -11,37 +8,24 @@ from src.models.vit import FactorizedSpaceTimeViT
 
 
 class HybridStampedeModel(nn.Module):
-    """From-scratch Hybrid CNN-ViT-Temporal + Physics Feature Branch architecture.
-
-    Components:
-      1. CNN stem: 3-4 conv blocks (GroupNorm, GELU) -> GxG region tokens (dim D).
-      2. Small ViT (randomly initialized): factorized spatial + temporal self-attention.
-      3. Feature branch: MLP over 12 per-region crowd dynamics scalars, fused with ViT
-         tokens via concatenation or cross-attention.
-      4. Temporal module: LSTM or temporal attention over per-frame fused tokens.
-      5. Heads:
-         (a) clip-level risk classification head (binary or 4-class weak secondary task)
-         (b) GxG per-region risk score map used for spatial anomaly heatmap overlays.
-    """
-
     def __init__(
         self,
-        in_channels: int = 4,
-        num_region_features: int = NUM_REGION_FEATURES,
-        grid_size: int = 7,
-        token_dim: int = 128,
-        vit_depth: int = 4,
-        vit_heads: int = 4,
-        temporal_mode: str = "lstm",
-        fusion_mode: str = "concat",
-        num_classes: int = 2,
-        dropout: float = 0.1,
-        drop_path_rate: float = 0.1,
-        use_cnn_stem: bool = True,
-        use_vit: bool = True,
-        use_temporal: bool = True,
-        use_feature_branch: bool = True,
-    ) -> None:
+        in_channels=4,
+        num_region_features=NUM_REGION_FEATURES,
+        grid_size=7,
+        token_dim=128,
+        vit_depth=4,
+        vit_heads=4,
+        temporal_mode="lstm",
+        fusion_mode="concat",
+        num_classes=2,
+        dropout=0.1,
+        drop_path_rate=0.1,
+        use_cnn_stem=True,
+        use_vit=True,
+        use_temporal=True,
+        use_feature_branch=True,
+    ):
         super().__init__()
         self.grid_size = grid_size
         self.token_dim = token_dim
@@ -99,7 +83,7 @@ class HybridStampedeModel(nn.Module):
             enabled=use_temporal,
         )
 
-        # Head (b): GxG per-region risk logit head
+        # predicts risk per 7x7 grid cell
         self.region_head = nn.Sequential(
             nn.Linear(token_dim, token_dim // 2),
             nn.GELU(),
@@ -107,7 +91,7 @@ class HybridStampedeModel(nn.Module):
             nn.Linear(token_dim // 2, 1),
         )
 
-        # Head (a): Clip-level risk class head (combines global pooled + max region token)
+        # predicts overall clip class using mean + max over cells
         self.clip_head = nn.Sequential(
             nn.Linear(token_dim * 2, token_dim),
             nn.LayerNorm(token_dim),
@@ -116,33 +100,12 @@ class HybridStampedeModel(nn.Module):
             nn.Linear(token_dim, num_classes),
         )
 
-    def forward(
-        self,
-        visual_inputs: torch.Tensor,
-        region_features: torch.Tensor,
-        return_clustering_maps: bool = False,
-    ) -> dict[str, torch.Tensor]:
-        """Forward pass of the Hybrid Stampede Detection model.
-
-        Args:
-            visual_inputs: Tensor of shape (B, T, C_in, H, W) containing per-frame optical
-                flow channels and density map.
-            region_features: Tensor of shape (B, T, G, G, 12) containing extracted per-region
-                spatio-temporal motion and density features (or global baseline features).
-            return_clustering_maps: Whether to return ViT spatial self-attention clustering maps.
-
-        Returns:
-            dict with:
-              'clip_logits': (B, num_classes)
-              'region_logits': (B, G, G)
-              'region_probs': (B, G, G) sigmoid probabilities for heatmap visualization
-              'cluster_attn_map': (B, T, G*G, G*G) soft dynamic clustering correlation map (if requested)
-        """
-        tokens = self.cnn_stem(visual_inputs)  # (B, T, G, G, D)
+    def forward(self, visual_inputs, region_features, return_clustering_maps=False):
+        tokens = self.cnn_stem(visual_inputs)
         tokens, cluster_map = self.vit(tokens, return_clustering_maps=return_clustering_maps)
 
         if self.use_feature_branch:
-            feature_embeddings = self.feature_mlp(region_features)  # (B, T, G, G, D)
+            feature_embeddings = self.feature_mlp(region_features)
             if self.fusion_mode == "concat":
                 tokens = self.fusion_proj(torch.cat([tokens, feature_embeddings], dim=-1))
             else:
@@ -154,17 +117,17 @@ class HybridStampedeModel(nn.Module):
                     batch_size, num_frames, grid_rows, grid_cols, embed_dim
                 )
 
-        aggregated_regions = self.temporal(tokens)  # (B, G, G, D)
+        aggregated = self.temporal(tokens)
 
-        region_logits = self.region_head(aggregated_regions).squeeze(-1)  # (B, G, G)
+        region_logits = self.region_head(aggregated).squeeze(-1)
         region_probs = torch.sigmoid(region_logits)
 
-        batch_size, grid_rows, grid_cols, embed_dim = aggregated_regions.shape
-        flattened_regions = aggregated_regions.reshape(batch_size, grid_rows * grid_cols, embed_dim)
-        mean_pool = flattened_regions.mean(dim=1)
-        max_pool = flattened_regions.max(dim=1).values
-        clip_representation = torch.cat([mean_pool, max_pool], dim=-1)
-        clip_logits = self.clip_head(clip_representation)
+        batch_size, grid_rows, grid_cols, embed_dim = aggregated.shape
+        flat_regions = aggregated.reshape(batch_size, grid_rows * grid_cols, embed_dim)
+        mean_pool = flat_regions.mean(dim=1)
+        max_pool = flat_regions.max(dim=1).values
+        clip_rep = torch.cat([mean_pool, max_pool], dim=-1)
+        clip_logits = self.clip_head(clip_rep)
 
         outputs = {
             "clip_logits": clip_logits,
@@ -174,4 +137,3 @@ class HybridStampedeModel(nn.Module):
         if cluster_map is not None:
             outputs["cluster_attn_map"] = cluster_map
         return outputs
-

@@ -1,24 +1,9 @@
-"""Temporal sequence module.
-
-Aggregates frame tokens across the time dimension using an LSTM or Temporal Attention.
-"""
-from __future__ import annotations
-
 import torch
 import torch.nn as nn
 
 
 class TemporalAggregator(nn.Module):
-    """Aggregates per-frame region representations (B, T, G, G, D) across T frames -> (B, G, G, D)."""
-
-    def __init__(
-        self,
-        dim: int = 128,
-        mode: str = "lstm",
-        num_layers: int = 1,
-        dropout: float = 0.1,
-        enabled: bool = True,
-    ) -> None:
+    def __init__(self, dim=128, mode="lstm", num_layers=1, dropout=0.1, enabled=True):
         super().__init__()
         self.dim = dim
         self.mode = mode
@@ -46,8 +31,7 @@ class TemporalAggregator(nn.Module):
             else:
                 raise ValueError(f"Unknown temporal mode: {mode}")
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        """Aggregate (B, T, G, G, D) over T -> (B, G, G, D)."""
+    def forward(self, x):
         batch_size, num_frames, grid_rows, grid_cols, embed_dim = x.shape
         if not self.enabled:
             return x.mean(dim=1)
@@ -57,7 +41,7 @@ class TemporalAggregator(nn.Module):
         )
         if self.mode == "lstm":
             lstm_outputs, _ = self.lstm(region_sequences)
-            # Blend last step and temporal mean to preserve both late-frame sensitivity and gradient flow.
+            # mix last frame output and mean over all frames
             aggregated = 0.5 * (lstm_outputs[:, -1, :] + lstm_outputs.mean(dim=1))
             aggregated = self.norm(aggregated)
         else:
@@ -65,4 +49,3 @@ class TemporalAggregator(nn.Module):
             attn_weights = torch.softmax(self.score_proj(attn_outputs), dim=1)
             aggregated = self.norm(torch.sum(attn_outputs * attn_weights, dim=1))
         return aggregated.reshape(batch_size, grid_rows, grid_cols, embed_dim)
-
